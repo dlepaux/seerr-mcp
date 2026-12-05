@@ -1,4 +1,4 @@
 # Pinned so CI, the image and a local build compile with the same compiler and lints.
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
