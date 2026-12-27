@@ -4,5 +4,6 @@
   "confirm_tv_other": "Request \"{title}\"{with_year}, series, seasons {seasons}?",
   "with_year": " ({year})",
   "not_requested": "Not requested. Tell me if you change your mind.",
+  "no_answer": "Nothing was confirmed, so nothing was requested. Ask me again when you want it.",
   "ready": "🎬 \"{title}\" is ready on Jellyfin."
 }
