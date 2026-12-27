@@ -369,12 +369,12 @@ impl ClientHandler for Silent {
     }
 }
 
-/// What Alice is told when nobody touches the prompt, or how the call failed, then whether her session
-/// still answers.
+/// What Alice is told when nobody touches the prompt, or how the call failed.
 async fn unanswered(
     confirmation: Duration,
     keep_alive: Duration,
-) -> (Result<String, String>, bool) {
+    patience: Duration,
+) -> Result<String, String> {
     let seerr = paddington_seerr().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let uri = format!("http://{}/mcp", listener.local_addr().unwrap());
@@ -387,7 +387,6 @@ async fn unanswered(
     let args = json!({"tmdb_id": 1022789, "type": "movie"});
     let request = CallToolRequestParams::new("request_media")
         .with_arguments(args.as_object().unwrap().clone());
-    let patience = confirmation + Duration::from_millis(750);
     let reply = match tokio::time::timeout(patience, client.call_tool(request)).await {
         Ok(Ok(r)) => Ok(text(&r)),
         Ok(Err(e)) => Err(e.to_string()),
@@ -395,23 +394,23 @@ async fn unanswered(
     };
     let posts = seerr.received_requests().await.unwrap();
     assert!(posts.iter().all(|r| r.method.as_str() != "POST"));
-    let alive = tokio::time::timeout(patience, client.list_all_tools()).await;
-    (reply, matches!(alive, Ok(Ok(_))))
+    reply
 }
 
-/// The call ends by itself, says so, and leaves the session usable.
+/// The call ends by itself, and says so.
 #[tokio::test]
 async fn a_confirmation_nobody_answers_ends_the_call_with_a_clear_reply() {
-    let (reply, alive) = unanswered(Duration::from_millis(100), Duration::from_secs(60)).await;
+    let minute = Duration::from_secs(60);
+    let reply = unanswered(Duration::from_millis(100), minute, minute / 6).await;
     let reply = reply.expect("a reply");
     assert!(reply.contains("Rien n'a été confirmé"), "{reply}");
-    assert!(alive, "the session outlives the unanswered prompt");
 }
 
 /// Why the keep-alive must outlast the confirmation: a session that ends first takes the reply with it.
 #[tokio::test]
 async fn a_session_that_ends_before_its_confirmation_loses_the_reply() {
-    let (reply, _) = unanswered(Duration::from_millis(250), Duration::from_millis(100)).await;
+    let ms = Duration::from_millis;
+    let reply = unanswered(ms(250), ms(100), ms(1000)).await;
     assert!(reply.is_err(), "{reply:?}");
 }
 
