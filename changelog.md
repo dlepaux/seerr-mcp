@@ -1,3 +1,9 @@
+## [1.4.10](https://github.com/dlepaux/seerr-mcp/compare/v1.4.9...v1.4.10) (2026-12-27)
+
+### Bug Fixes
+
+* end an unanswered confirmation with a clear reply, never a hung call ([#41](https://github.com/dlepaux/seerr-mcp/issues/41)) ([047b009](https://github.com/dlepaux/seerr-mcp/commit/047b00934e0a90874230da79c86ece5d308ab131))
+
 ## [1.4.9](https://github.com/dlepaux/seerr-mcp/compare/v1.4.8...v1.4.9) (2026-11-19)
 
 ## [1.4.8](https://github.com/dlepaux/seerr-mcp/compare/v1.4.7...v1.4.8) (2026-11-19)
