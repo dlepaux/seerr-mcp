@@ -22,18 +22,26 @@ const SEARCH_RESULTS: usize = 3;
 // The newest ones are what a retry needs, and each row costs a Seerr lookup and tokens on every later call.
 const MY_REQUESTS: u32 = 5;
 
-/// What a declined or unanswered confirmation answers, in the person's language.
+/// What a declined confirmation answers, in the person's language.
 #[must_use]
 pub fn not_requested(lang: Language) -> &'static str {
     lang.text("not_requested")
 }
 
-/// The user's answer to the confirmation. A dismissed form is `Declined`; a timeout or a broken
-/// exchange is `NoAnswer`.
+/// What an unanswered confirmation answers: the person did not say no.
+#[must_use]
+pub fn no_answer(lang: Language) -> &'static str {
+    lang.text("no_answer")
+}
+
+/// The user's answer to the confirmation. `Dismissed` is a form closed without a choice, which is also
+/// how a chat client reports its own timeout: a user outcome. `NoAnswer` is a client that never
+/// answered at all, or a broken exchange: a fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     Accepted,
     Declined,
+    Dismissed,
     NoAnswer,
 }
 
@@ -426,10 +434,14 @@ where
             metrics.inc(REQUEST_SKIPPED, "declined");
             return Ok(not_requested(who.language).to_string());
         }
+        Answer::Dismissed => {
+            metrics.inc(REQUEST_SKIPPED, "unanswered");
+            return Ok(no_answer(who.language).to_string());
+        }
         // No answer in time, or an accept that arrived after the call was abandoned.
         Answer::Accepted | Answer::NoAnswer => {
             metrics.inc(REQUEST_FAILURES, "timeout");
-            return Ok(not_requested(who.language).to_string());
+            return Ok(no_answer(who.language).to_string());
         }
     }
 

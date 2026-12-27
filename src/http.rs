@@ -30,8 +30,14 @@ use crate::notify::Notifier;
 use crate::seerr::Seerr;
 use crate::tools::{self, Answer, RequestArgs};
 
-/// A backstop above Hermes's own 300 s elicitation timeout, which is the one users meet.
-const ELICITATION_TIMEOUT: Duration = Duration::from_secs(310);
+/// How long a confirmation waits for its person. The chat client's own timeout should be shorter, so
+/// that its prompt is gone before this one gives up.
+const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// rmcp ends a session that saw no message for this long, a call in progress included, and its default
+/// is 5 minutes: shorter than a confirmation, it kills the call before the reply.
+const SESSION_KEEP_ALIVE: Duration = Duration::from_secs(30 * 60);
+const _: () = assert!(SESSION_KEEP_ALIVE.as_secs() > 2 * CONFIRMATION_TIMEOUT.as_secs());
 
 /// Shared by every axum handler and every MCP session, hence the `Arc` at `build_router`.
 pub struct App {
@@ -80,14 +86,22 @@ async fn notify(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) ->
 }
 
 pub fn build_router(app: Arc<App>) -> axum::Router {
+    router_with(app, CONFIRMATION_TIMEOUT, SESSION_KEEP_ALIVE)
+}
+
+/// `build_router` with its own timeouts, so a test need not wait minutes.
+pub fn router_with(app: Arc<App>, confirmation: Duration, keep_alive: Duration) -> axum::Router {
+    let mut sessions = LocalSessionManager::default();
+    sessions.session_config.keep_alive = Some(keep_alive);
     let for_sessions = Arc::clone(&app);
     let service = StreamableHttpService::new(
         move || {
             Ok(SeerrMcp {
                 app: Arc::clone(&for_sessions),
+                confirmation,
             })
         },
-        Arc::new(LocalSessionManager::default()),
+        Arc::new(sessions),
         // The Host allowlist is dropped: a chat agent usually reaches this by a container or service
         // name. The bearer is the access boundary.
         StreamableHttpServerConfig::default().disable_allowed_hosts(),
@@ -113,6 +127,7 @@ pub fn build_router(app: Arc<App>) -> axum::Router {
 #[derive(Clone)]
 pub struct SeerrMcp {
     app: Arc<App>,
+    confirmation: Duration,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -185,11 +200,12 @@ impl SeerrMcp {
                     .expect("an empty object schema is valid"),
             };
             match peer
-                .create_elicitation_with_timeout(params, Some(ELICITATION_TIMEOUT))
+                .create_elicitation_with_timeout(params, Some(self.confirmation))
                 .await
             {
                 Ok(r) if r.action == ElicitationAction::Accept => Answer::Accepted,
-                Ok(_) => Answer::Declined,
+                Ok(r) if r.action == ElicitationAction::Decline => Answer::Declined,
+                Ok(_) => Answer::Dismissed,
                 Err(e) => {
                     tracing::warn!(error = %e, "request_media: no answer to the confirmation");
                     Answer::NoAnswer

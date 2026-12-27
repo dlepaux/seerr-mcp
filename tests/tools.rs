@@ -14,6 +14,8 @@ use wiremock::matchers::{body_json, header, method, path, path_regex, query_para
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const DECLINED: &str = "Pas demandé. Redis-moi si tu changes d'avis.";
+const UNANSWERED: &str =
+    "Rien n'a été confirmé, donc rien n'est demandé. Redemande-moi quand tu veux.";
 
 fn alice() -> Identity {
     Identity {
@@ -320,13 +322,33 @@ async fn declining_files_nothing() {
     );
 }
 
+/// How an ignored prompt usually ends: the person did not refuse, and nothing is broken either.
+#[tokio::test]
+async fn a_dismissed_prompt_is_neither_a_refusal_nor_a_fault() {
+    let (server, seerr) =
+        seerr_with(vec![get("/api/v1/movie/1022789", paddington(Value::Null))]).await;
+    let metrics = Metrics::new();
+    let (out, _) = run(&seerr, &metrics, film(1022789), Answer::Dismissed, false).await;
+    assert_eq!(out.unwrap(), UNANSWERED);
+    assert_eq!(posts(&server).await, 0);
+    let skipped = |kind| counter(&metrics, "seerr_mcp_request_skipped_total", kind);
+    assert_eq!(
+        (skipped("unanswered"), skipped("declined")),
+        ("1".into(), "0".into())
+    );
+    assert_eq!(
+        counter(&metrics, "seerr_mcp_request_failures_total", "timeout"),
+        "0"
+    );
+}
+
 #[tokio::test]
 async fn no_answer_files_nothing() {
     let (server, seerr) =
         seerr_with(vec![get("/api/v1/movie/1022789", paddington(Value::Null))]).await;
     let metrics = Metrics::new();
     let (out, _) = run(&seerr, &metrics, film(1022789), Answer::NoAnswer, false).await;
-    assert_eq!(out.unwrap(), DECLINED);
+    assert_eq!(out.unwrap(), UNANSWERED);
     assert_eq!(posts(&server).await, 0);
     assert_eq!(
         counter(&metrics, "seerr_mcp_request_failures_total", "timeout"),
@@ -460,7 +482,7 @@ async fn an_accept_after_the_call_was_cancelled_files_nothing() {
         seerr_with(vec![get("/api/v1/movie/1022789", paddington(Value::Null))]).await;
     let metrics = Metrics::new();
     let (out, _) = run(&seerr, &metrics, film(1022789), Answer::Accepted, true).await;
-    assert_eq!(out.unwrap(), DECLINED);
+    assert_eq!(out.unwrap(), UNANSWERED);
     assert_eq!(posts(&server).await, 0);
     assert_eq!(
         counter(&metrics, "seerr_mcp_request_failures_total", "timeout"),

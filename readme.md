@@ -97,7 +97,8 @@ a new image.
   argument, and every Seerr call carries `X-API-User`, because Seerr runs a call without it as the
   admin. A Seerr user id of 0 is refused at startup.
 - **Nothing is requested without a yes.** `request_media` files only after the person accepts the
-  confirmation form. A declined, unanswered or late answer files nothing.
+  confirmation form. A declined, unanswered or late answer files nothing. A form left unanswered ends
+  after 4 minutes with a reply that says so, so give the client a shorter timeout of its own.
 - **`/notify` is authenticated** by a shared secret compared in constant time, and its outgoing POST is
   signed with HMAC-SHA256 over `<timestamp>.<body>`.
 - **Titles and display names are untrusted.** They come from TMDB and Seerr users, so they are stripped
@@ -122,7 +123,7 @@ before the first event.
 | `seerr_mcp_request_failures_total` | `elicitation_unsupported`, `timeout` |
 | `seerr_mcp_auth_failures_total` | `mcp_token`, `notify_secret` |
 | `seerr_mcp_notify_failures_total` | `hermes_rejected`, `hermes_unreachable`, `bad_payload` |
-| `seerr_mcp_request_skipped_total` | `declined`, `quota`, `duplicate`, `already_available` |
+| `seerr_mcp_request_skipped_total` | `declined`, `unanswered`, `quota`, `duplicate`, `already_available` |
 | `seerr_mcp_notify_skipped_total` | `unmapped_user` |
 | `seerr_mcp_language_skipped_total` | `unsupported_language` |
 

@@ -41,7 +41,13 @@ const COUNTERS: [(&str, &str, &[&str]); 7] = [
     (
         REQUEST_SKIPPED,
         "request_media calls that filed nothing, by user outcome",
-        &["declined", "quota", "duplicate", "already_available"],
+        &[
+            "declined",
+            "unanswered",
+            "quota",
+            "duplicate",
+            "already_available",
+        ],
     ),
     (
         NOTIFY_SKIPPED,
@@ -144,7 +150,13 @@ mod tests {
             ),
             (
                 "seerr_mcp_request_skipped_total",
-                &["declined", "quota", "duplicate", "already_available"],
+                &[
+                    "declined",
+                    "unanswered",
+                    "quota",
+                    "duplicate",
+                    "already_available",
+                ],
             ),
             ("seerr_mcp_notify_skipped_total", &["unmapped_user"]),
             (
