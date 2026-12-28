@@ -24,7 +24,7 @@ const SEARCH_RESULTS: usize = 3;
 /// Seerr pages (20 hits each) one search may read, whatever `skip` asks for.
 const SEARCH_PAGES: u32 = 5;
 // The newest ones are what a retry needs, and each row costs a Seerr lookup and tokens on every later call.
-const MY_REQUESTS: u32 = 5;
+const MY_REQUESTS: usize = 5;
 
 /// What a declined confirmation answers, in the person's language.
 #[must_use]
@@ -571,10 +571,13 @@ where
 /// A Seerr fault, counted, as text.
 pub async fn my_requests(seerr: &Seerr, metrics: &Metrics, who: &Identity) -> Result<Told, Told> {
     let user = who.seerr_user_id;
-    let rows = seerr
-        .user_requests(user, MY_REQUESTS)
+    // One more than is shown, which is what tells a full list from a cut one.
+    let mut rows = seerr
+        .user_requests(user, MY_REQUESTS as u32 + 1)
         .await
         .map_err(|e| fault(metrics, &e))?;
+    let older = rows.len() > MY_REQUESTS;
+    rows.truncate(MY_REQUESTS);
     if rows.is_empty() {
         return Ok(Told::new("none", "No requests yet."));
     }
@@ -605,5 +608,16 @@ pub async fn my_requests(seerr: &Seerr, metrics: &Metrics, who: &Identity) -> Re
             }
         ));
     }
-    Ok(Told::new("listed", lines.join("\n")))
+    let mut text = lines.join("\n");
+    if !older {
+        return Ok(Told::new("listed", text));
+    }
+    // Without it, the model tells the person they never asked for a title that is only older (HER-134).
+    // "Now", since Seerr says "not requested yet" of a title whose old request was declined.
+    text += &format!(
+        "\n\nFor you, not to repeat: these are only the {MY_REQUESTS} latest requests. They made \
+         older ones, left out here: tell them so, and never that a title missing here was not \
+         requested. search_media says where it stands now."
+    );
+    Ok(Told::new("listed_more", text))
 }

@@ -15,7 +15,7 @@ the person who asked is told in their own chat room through a
 |------|--------------|
 | `search_media` | The films and series matching a query, three at a time, and how to get the next ones when there are more. Each comes with what Seerr already knows about it: available, requested (by whom, when) or not yet, and a series' season numbers. Each hit shows its title in the person's language, in the household's other language, and its original title. A query ending in a year that finds nothing is retried once without the year. Read-only. |
 | `request_media` | Files a request as the caller, but only after the chat client confirms it ([MCP form elicitation](https://modelcontextprotocol.io/specification/draft/client/elicitation)). A client that cannot ask files nothing. The confirmation, and the title in it, are in the language the model names in `language` (the one the person wrote in); without one, or with one this build has no locale for, in the person's own. |
-| `my_requests` | The caller's ten latest requests and where each one is. Read-only. |
+| `my_requests` | The caller's five latest requests and where each one is, and whether there are older ones. Read-only. |
 
 The caller is whoever holds the bearer token. Their Seerr user comes from the identities file, never
 from a tool argument.
@@ -144,7 +144,7 @@ Every answered tool call is counted too, by `tool`, also from zero:
 |------|----------|
 | `search_media` | `found`, `found_more`, `no_more`, `not_found`, `failed` |
 | `request_media` | `requested`, `duplicate`, `already_available`, `declined`, `unanswered`, `quota`, `blocklisted`, `bad_seasons`, `cannot_ask`, `failed` |
-| `my_requests` | `listed`, `none`, `failed` |
+| `my_requests` | `listed`, `listed_more`, `none`, `failed` |
 
 `failed` is a backend that failed, which the counters above split by cause. No label names a person or
 a title.
