@@ -1,3 +1,9 @@
+## [1.4.11](https://github.com/dlepaux/seerr-mcp/compare/v1.4.10...v1.4.11) (2026-12-28)
+
+### Bug Fixes
+
+* say when a search has more matches, and give the next ones ([#42](https://github.com/dlepaux/seerr-mcp/issues/42)) ([1bb4179](https://github.com/dlepaux/seerr-mcp/commit/1bb4179f999dc3688e42bfadc59384a28f6b07fd))
+
 ## [1.4.10](https://github.com/dlepaux/seerr-mcp/compare/v1.4.9...v1.4.10) (2026-12-27)
 
 ### Bug Fixes
