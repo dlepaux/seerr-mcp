@@ -19,6 +19,8 @@ use crate::seerr::{Details, MediaInfo, MediaType, Seerr, SeerrError};
 const MAX_TITLE: usize = 120;
 const MAX_NAME: usize = 64;
 const SEARCH_RESULTS: usize = 3;
+/// Seerr pages (20 hits each) one search may read, whatever `skip` asks for.
+const SEARCH_PAGES: u32 = 5;
 // The newest ones are what a retry needs, and each row costs a Seerr lookup and tokens on every later call.
 const MY_REQUESTS: u32 = 5;
 
@@ -214,6 +216,67 @@ fn without_year(query: &str) -> Option<&str> {
     (is_year && !head.is_empty()).then_some(head)
 }
 
+/// The matches read so far, and whether Seerr has pages that were not read.
+struct Matches {
+    hits: Vec<(MediaType, u32)>,
+    unread: bool,
+}
+
+/// Reads Seerr's pages until one match more than `shown` is known, which is what tells a full answer
+/// from a cut one. Seerr's own total counts people and collections, so it cannot tell. A fault on a
+/// later page is counted, and keeps the matches already read.
+async fn matches(
+    seerr: &Seerr,
+    metrics: &Metrics,
+    who: &Identity,
+    query: &str,
+    shown: usize,
+) -> Result<Matches, String> {
+    let mut found = Matches {
+        hits: Vec::new(),
+        unread: true,
+    };
+    for page in 1..=SEARCH_PAGES {
+        let read = seerr
+            .search(who.seerr_user_id, query, who.language.code(), page)
+            .await
+            .map_err(|e| fault(metrics, &e));
+        let (hits, more) = match read {
+            Ok(read) => read,
+            Err(_) if !found.hits.is_empty() => break,
+            Err(text) => return Err(text),
+        };
+        found.hits.extend(hits);
+        found.unread = more;
+        if !more || found.hits.len() > shown {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// What follows the list when it is not all of the matches, for the model: without it, the model
+/// presents the ones it got as the only ones. Empty when nothing is left.
+fn what_is_left(found: &Matches, skip: usize, shown: usize) -> String {
+    let total = found.hits.len();
+    let at_least = if found.unread { "at least " } else { "" };
+    if total > shown {
+        return format!(
+            "\n\nFor you, not to repeat: these are matches {} to {shown} of {at_least}{total}. Say that \
+             there are more; skip {shown} gives the next ones.",
+            skip + 1
+        );
+    }
+    if found.unread {
+        return "\n\nFor you, not to repeat: there may be more matches than could be read. Say so, \
+                and search again with more words of the title."
+            .to_string();
+    }
+    String::new()
+}
+
+/// `skip`: how many matches the person has already seen.
+///
 /// # Errors
 /// A Seerr fault, counted, as text.
 pub async fn search_media(
@@ -221,24 +284,29 @@ pub async fn search_media(
     metrics: &Metrics,
     who: &Identity,
     query: &str,
+    skip: u32,
 ) -> Result<String, String> {
     let (user, lang) = (who.seerr_user_id, who.language);
     // In a one-language household the second call repeats the first, and its title is dropped as a
     // duplicate.
     let other = who.second_language.unwrap_or(lang);
-    let mut hits = seerr
-        .search(user, query, lang.code())
-        .await
-        .map_err(|e| fault(metrics, &e))?;
+    let skip = skip as usize;
+    let last = skip.saturating_add(SEARCH_RESULTS);
+    let mut found = matches(seerr, metrics, who, query, last).await?;
     // Seerr finds nothing once a year follows the title, even the right one ("Soldat Collins 2024"),
-    // so a miss is retried once without it.
-    if let (true, Some(bare)) = (hits.is_empty(), without_year(query)) {
-        hits = seerr
-            .search(user, bare, lang.code())
-            .await
-            .map_err(|e| fault(metrics, &e))?;
+    // so a miss is retried once without it. Pages left unread are no miss.
+    let miss = found.hits.is_empty() && !found.unread;
+    if let (true, Some(bare)) = (miss, without_year(query)) {
+        found = matches(seerr, metrics, who, bare, last).await?;
     }
-    if hits.is_empty() {
+    if found.hits.is_empty() && found.unread {
+        return Ok(format!(
+            "The first results for {:?} are all people or collections, not films or series. Search \
+             again with more words of the title.",
+            clean(query, MAX_TITLE)
+        ));
+    }
+    if found.hits.is_empty() {
         // Search matches every translation, so a different title or a single word is the next try.
         // seerr-mcp cannot count a model's retries, so the stop is in the text: without it, models
         // searched 8 to 21 times while the person waited. The same text answers the retry's own miss,
@@ -253,6 +321,14 @@ pub async fn search_media(
             clean(query, MAX_TITLE)
         ));
     }
+    let total = found.hits.len();
+    if skip >= total {
+        return Ok(format!(
+            "No match after the first {total}.{}",
+            what_is_left(&found, skip, total)
+        ));
+    }
+    let left = what_is_left(&found, skip, last.min(total));
     // Each hit's details in both languages, every call at once: six round trips cost one.
     let both = |hit: Option<(MediaType, u32)>| async move {
         let (media_type, id) = hit?;
@@ -264,7 +340,7 @@ pub async fn search_media(
     };
     // tokio::join! has a fixed arity, so a change to SEARCH_RESULTS must change this call too.
     const _: () = assert!(SEARCH_RESULTS == 3);
-    let mut top = hits.into_iter().take(SEARCH_RESULTS);
+    let mut top = found.hits.into_iter().skip(skip).take(SEARCH_RESULTS);
     let (a, b, c) = tokio::join!(both(top.next()), both(top.next()), both(top.next()));
     let mut lines = Vec::new();
     for (media_type, id, found) in [a, b, c].into_iter().flatten() {
@@ -279,7 +355,7 @@ pub async fn search_media(
         };
         lines.push(format!("- {label}: {}", availability(d.media.as_ref())));
     }
-    Ok(lines.join("\n"))
+    Ok(lines.join("\n") + &left)
 }
 
 /// Which of `wanted` seasons Seerr already covers (pending, processing, partly or fully available).

@@ -134,8 +134,12 @@ struct RawUser {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawPage<T> {
     results: Vec<T>,
+    /// Search only: a user's requests carry their paging elsewhere.
+    #[serde(default)]
+    total_pages: u32,
 }
 
 #[derive(Deserialize)]
@@ -312,7 +316,8 @@ impl Seerr {
         })
     }
 
-    /// Films and series only, in Seerr's order; people and collections are dropped.
+    /// One page of a search, from 1: films and series only, in Seerr's order; people and collections
+    /// are dropped. True when Seerr has pages after this one.
     ///
     /// # Errors
     /// See `SeerrError`.
@@ -321,13 +326,15 @@ impl Seerr {
         user: SeerrUserId,
         query: &str,
         language: &str,
-    ) -> Result<Vec<(MediaType, u32)>, SeerrError> {
+        page: u32,
+    ) -> Result<(Vec<(MediaType, u32)>, bool), SeerrError> {
+        let number = page.to_string();
         let url = self.url(
             "search",
-            &[("query", query), ("page", "1"), ("language", language)],
+            &[("query", query), ("page", &number), ("language", language)],
         );
-        let page: RawPage<RawHit> = self.get(user, url).await?;
-        Ok(page
+        let raw: RawPage<RawHit> = self.get(user, url).await?;
+        let hits = raw
             .results
             .into_iter()
             .filter_map(|h| match h.media_type.as_str() {
@@ -335,7 +342,8 @@ impl Seerr {
                 "tv" => Some((MediaType::Tv, h.id)),
                 _ => None,
             })
-            .collect())
+            .collect();
+        Ok((hits, page < raw.total_pages))
     }
 
     /// Files a request as `user`. `seasons` is ignored for a film.

@@ -71,7 +71,7 @@ async fn every_call_carries_the_acting_user_and_the_key() {
         .await
         .unwrap();
     seerr.user_requests(user(7), 10).await.unwrap();
-    seerr.search(user(7), "paddington", "fr").await.unwrap();
+    seerr.search(user(7), "paddington", "fr", 1).await.unwrap();
 
     let received = server.received_requests().await.unwrap();
     assert_eq!(received.len(), 4);
@@ -142,14 +142,15 @@ async fn search_keeps_films_and_series_only() {
         .mount(&server)
         .await;
 
-    let hits = client(&server)
-        .search(user(1), "bluey & co", "fr")
+    let (hits, more) = client(&server)
+        .search(user(1), "bluey & co", "fr", 1)
         .await
         .unwrap();
     assert_eq!(
         hits,
         vec![(MediaType::Tv, 82728), (MediaType::Movie, 1022789)]
     );
+    assert!(!more);
 }
 
 /// Seerr refuses a query value holding a reserved character ("must be url encoded"), and `+` for a
@@ -179,8 +180,8 @@ async fn search_sends_the_query_without_reserved_characters() {
         .mount(&server)
         .await;
 
-    let hits = client(&server)
-        .search(user(1), "ocean's eleven (2001) + co*", "en")
+    let (hits, _) = client(&server)
+        .search(user(1), "ocean's eleven (2001) + co*", "en", 1)
         .await
         .unwrap();
     assert_eq!(hits, vec![(MediaType::Movie, 161)]);

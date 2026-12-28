@@ -13,7 +13,7 @@ the person who asked is told in their own chat room through a
 
 | Tool | What it does |
 |------|--------------|
-| `search_media` | The top three films and series matching a query, with what Seerr already knows about each: available, requested (by whom, when) or not yet, and a series' season numbers. Each hit shows its title in the person's language, in the household's other language, and its original title. A query ending in a year that finds nothing is retried once without the year. Read-only. |
+| `search_media` | The films and series matching a query, three at a time, and how to get the next ones when there are more. Each comes with what Seerr already knows about it: available, requested (by whom, when) or not yet, and a series' season numbers. Each hit shows its title in the person's language, in the household's other language, and its original title. A query ending in a year that finds nothing is retried once without the year. Read-only. |
 | `request_media` | Files a request as the caller, but only after the chat client confirms it ([MCP form elicitation](https://modelcontextprotocol.io/specification/draft/client/elicitation)). A client that cannot ask files nothing. The confirmation, and the title in it, are in the language the model names in `language` (the one the person wrote in); without one, or with one this build has no locale for, in the person's own. |
 | `my_requests` | The caller's ten latest requests and where each one is. Read-only. |
 
