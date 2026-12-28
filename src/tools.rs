@@ -216,28 +216,36 @@ fn without_year(query: &str) -> Option<&str> {
     (is_year && !head.is_empty()).then_some(head)
 }
 
-/// The matches read so far, and whether Seerr has more pages of them.
+/// The matches read so far, and whether Seerr has pages that were not read.
 struct Matches {
     hits: Vec<(MediaType, u32)>,
     unread: bool,
 }
 
 /// Reads Seerr's pages until one match more than `shown` is known, which is what tells a full answer
-/// from a cut one. Seerr's own total counts people and collections, so it cannot tell.
+/// from a cut one. Seerr's own total counts people and collections, so it cannot tell. A fault on a
+/// later page is counted, and keeps the matches already read.
 async fn matches(
     seerr: &Seerr,
+    metrics: &Metrics,
     who: &Identity,
     query: &str,
     shown: usize,
-) -> Result<Matches, SeerrError> {
+) -> Result<Matches, String> {
     let mut found = Matches {
         hits: Vec::new(),
         unread: true,
     };
     for page in 1..=SEARCH_PAGES {
-        let (hits, more) = seerr
+        let read = seerr
             .search(who.seerr_user_id, query, who.language.code(), page)
-            .await?;
+            .await
+            .map_err(|e| fault(metrics, &e));
+        let (hits, more) = match read {
+            Ok(read) => read,
+            Err(_) if !found.hits.is_empty() => break,
+            Err(text) => return Err(text),
+        };
         found.hits.extend(hits);
         found.unread = more;
         if !more || found.hits.len() > shown {
@@ -260,8 +268,8 @@ fn what_is_left(found: &Matches, skip: usize, shown: usize) -> String {
         );
     }
     if found.unread {
-        return "\n\nFor you, not to repeat: there may be more matches, too many to read. Say so, and \
-                search again with more words of the title."
+        return "\n\nFor you, not to repeat: there may be more matches than could be read. Say so, \
+                and search again with more words of the title."
             .to_string();
     }
     String::new()
@@ -284,15 +292,19 @@ pub async fn search_media(
     let other = who.second_language.unwrap_or(lang);
     let skip = skip as usize;
     let last = skip.saturating_add(SEARCH_RESULTS);
-    let mut found = matches(seerr, who, query, last)
-        .await
-        .map_err(|e| fault(metrics, &e))?;
+    let mut found = matches(seerr, metrics, who, query, last).await?;
     // Seerr finds nothing once a year follows the title, even the right one ("Soldat Collins 2024"),
-    // so a miss is retried once without it.
-    if let (true, Some(bare)) = (found.hits.is_empty(), without_year(query)) {
-        found = matches(seerr, who, bare, last)
-            .await
-            .map_err(|e| fault(metrics, &e))?;
+    // so a miss is retried once without it. Pages left unread are no miss.
+    let miss = found.hits.is_empty() && !found.unread;
+    if let (true, Some(bare)) = (miss, without_year(query)) {
+        found = matches(seerr, metrics, who, bare, last).await?;
+    }
+    if found.hits.is_empty() && found.unread {
+        return Ok(format!(
+            "The first results for {:?} are all people or collections, not films or series. Search \
+             again with more words of the title.",
+            clean(query, MAX_TITLE)
+        ));
     }
     if found.hits.is_empty() {
         // Search matches every translation, so a different title or a single word is the next try.

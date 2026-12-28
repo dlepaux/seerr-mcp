@@ -763,6 +763,44 @@ async fn matches_on_seerrs_next_pages_count_and_are_reached() {
 }
 
 #[tokio::test]
+async fn a_fault_on_a_later_page_is_counted_and_keeps_the_matches_read() {
+    let page = |n: &str, answer: ResponseTemplate| {
+        Mock::given(method("GET"))
+            .and(path("/api/v1/search"))
+            .and(query_param("page", n))
+            .respond_with(answer)
+    };
+    let one = json!({"totalPages": 2, "results": [{"mediaType": "movie", "id": 1}]});
+    let (_server, seerr) = seerr_with(vec![
+        page("1", ResponseTemplate::new(200).set_body_json(one)),
+        page("2", ResponseTemplate::new(500)),
+        get("/api/v1/movie/1", json!({"title": "Film 1"})),
+    ])
+    .await;
+    let metrics = Metrics::new();
+    let out = tools::search_media(&seerr, &metrics, &alice(), "film", 0)
+        .await
+        .unwrap();
+    assert!(out.starts_with(&film_lines(&[1])), "{out}");
+    assert!(out.contains("there may be more matches"), "{out}");
+    assert_eq!(
+        counter(&metrics, "seerr_mcp_seerr_failures_total", "http_5xx"),
+        "1"
+    );
+}
+
+// Five pages of people are not "nothing found", and the year is not what hid the film.
+#[tokio::test]
+async fn pages_of_people_are_not_told_as_nothing_found() {
+    let (server, seerr) = seerr_with_films(&[&[], &[], &[], &[], &[], &[]]).await;
+    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "smith 2024", 0)
+        .await
+        .unwrap();
+    assert!(out.contains("not films or series"), "{out}");
+    assert_eq!(server.received_requests().await.unwrap().len(), 5);
+}
+
+#[tokio::test]
 async fn a_search_stops_at_five_pages_and_says_there_may_be_more() {
     let (server, seerr) = seerr_with_films(&[&[1], &[2], &[3], &[4], &[5], &[6]]).await;
     let out = films_after(&seerr, 3).await;
