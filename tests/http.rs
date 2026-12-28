@@ -399,16 +399,17 @@ impl ClientHandler for Silent {
     }
 }
 
-/// What Alice is told when nobody touches the prompt, or how the call failed.
+/// What Alice is told when nobody touches the prompt, or how the call failed, and the metrics after.
 async fn unanswered(
     confirmation: Duration,
     keep_alive: Duration,
     patience: Duration,
-) -> Result<String, String> {
+) -> (Result<String, String>, String) {
     let seerr = paddington_seerr().await;
+    let app = app(&seerr.uri());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let uri = format!("http://{}/mcp", listener.local_addr().unwrap());
-    let router = router_with(app(&seerr.uri()), confirmation, keep_alive);
+    let router = router_with(app.clone(), confirmation, keep_alive);
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let transport = StreamableHttpClientTransport::from_config(
         StreamableHttpClientTransportConfig::with_uri(uri).auth_header(ALICE_TOKEN),
@@ -424,23 +425,32 @@ async fn unanswered(
     };
     let posts = seerr.received_requests().await.unwrap();
     assert!(posts.iter().all(|r| r.method.as_str() != "POST"));
-    reply
+    (reply, app.metrics.render())
 }
 
-/// The call ends by itself, and says so.
+/// The call ends by itself, and says so. It is counted once, with what it came to and its size, and
+/// the half second it waited for the person is not the server's.
 #[tokio::test]
 async fn a_confirmation_nobody_answers_ends_the_call_with_a_clear_reply() {
     let minute = Duration::from_secs(60);
-    let reply = unanswered(Duration::from_millis(100), minute, minute / 6).await;
+    let (reply, metrics) = unanswered(Duration::from_millis(600), minute, minute / 6).await;
     let reply = reply.expect("a reply");
     assert!(reply.contains("Rien n'a été confirmé"), "{reply}");
+    for line in [
+        "seerr_mcp_tool_calls_total{outcome=\"unanswered\",tool=\"request_media\"} 1",
+        "seerr_mcp_tool_duration_seconds_bucket{tool=\"request_media\",le=\"0.5\"} 1",
+        "seerr_mcp_tool_answer_bytes_sum{tool=\"request_media\"} 80",
+        "seerr_mcp_tool_duration_seconds_count{tool=\"my_requests\"} 0",
+    ] {
+        assert!(metrics.lines().any(|l| l == line), "{line}\n{metrics}");
+    }
 }
 
 /// Why the keep-alive must outlast the confirmation: a session that ends first takes the reply with it.
 #[tokio::test]
 async fn a_session_that_ends_before_its_confirmation_loses_the_reply() {
     let ms = Duration::from_millis;
-    let reply = unanswered(ms(250), ms(100), ms(1000)).await;
+    let (reply, _) = unanswered(ms(250), ms(100), ms(1000)).await;
     assert!(reply.is_err(), "{reply:?}");
 }
 

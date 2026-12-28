@@ -12,8 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, ElicitRequestParams, ElicitationAction, ElicitationSchema,
-    ErrorData, Implementation, ServerCapabilities, ServerConfig,
+    CallToolResult, ElicitRequestParams, ElicitationAction, ElicitationSchema, ErrorData,
+    Implementation, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::{ElicitationMode, RequestContext, RoleServer};
 use rmcp::transport::streamable_http_server::{
@@ -24,6 +24,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::call::Call;
 use crate::config::Identity;
 use crate::metrics::{Metrics, AUTH_FAILURES};
 use crate::notify::Notifier;
@@ -151,13 +152,6 @@ fn caller(ctx: &RequestContext<RoleServer>) -> Result<Identity, ErrorData> {
         .ok_or_else(|| ErrorData::internal_error("no authenticated caller", None))
 }
 
-fn to_result(out: Result<String, String>) -> CallToolResult {
-    match out {
-        Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
-        Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
-    }
-}
-
 #[tool_router]
 impl SeerrMcp {
     #[tool(
@@ -172,16 +166,16 @@ impl SeerrMcp {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let who = caller(&ctx)?;
-        Ok(to_result(
-            tools::search_media(
-                &self.app.seerr,
-                &self.app.metrics,
-                &who,
-                &args.query,
-                args.skip.unwrap_or(0),
-            )
-            .await,
-        ))
+        let call = Call::start("search_media");
+        let out = tools::search_media(
+            &self.app.seerr,
+            &self.app.metrics,
+            &who,
+            &args.query,
+            args.skip.unwrap_or(0),
+        )
+        .await;
+        Ok(call.done(&self.app.metrics, out))
     }
 
     #[tool(
@@ -196,11 +190,13 @@ impl SeerrMcp {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let who = caller(&ctx)?;
+        let call = Call::start("request_media");
         let peer = ctx.peer.clone();
         let can_ask = peer
             .supported_elicitation_modes()
             .contains(&ElicitationMode::Form);
         // Issued here, inside the handler task, as rmcp requires (SEP-2260); no spawn.
+        let call_ref = &call;
         let ask = |message: String| async move {
             let params = ElicitRequestParams::FormElicitationParams {
                 meta: None,
@@ -209,10 +205,8 @@ impl SeerrMcp {
                     .build()
                     .expect("an empty object schema is valid"),
             };
-            match peer
-                .create_elicitation_with_timeout(params, Some(self.confirmation))
-                .await
-            {
+            let answer = peer.create_elicitation_with_timeout(params, Some(self.confirmation));
+            match call_ref.asking(answer).await {
                 Ok(r) if r.action == ElicitationAction::Accept => Answer::Accepted,
                 Ok(r) if r.action == ElicitationAction::Decline => Answer::Declined,
                 Ok(_) => Answer::Dismissed,
@@ -223,18 +217,17 @@ impl SeerrMcp {
             }
         };
         let ct = ctx.ct.clone();
-        Ok(to_result(
-            tools::request_media(
-                &self.app.seerr,
-                &self.app.metrics,
-                &who,
-                args,
-                can_ask,
-                ask,
-                || ct.is_cancelled(),
-            )
-            .await,
-        ))
+        let out = tools::request_media(
+            &self.app.seerr,
+            &self.app.metrics,
+            &who,
+            args,
+            can_ask,
+            ask,
+            || ct.is_cancelled(),
+        )
+        .await;
+        Ok(call.done(&self.app.metrics, out))
     }
 
     #[tool(
@@ -247,9 +240,9 @@ impl SeerrMcp {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let who = caller(&ctx)?;
-        Ok(to_result(
-            tools::my_requests(&self.app.seerr, &self.app.metrics, &who).await,
-        ))
+        let call = Call::start("my_requests");
+        let out = tools::my_requests(&self.app.seerr, &self.app.metrics, &who).await;
+        Ok(call.done(&self.app.metrics, out))
     }
 }
 

@@ -2,13 +2,15 @@
 //! identity. The rmcp layer (`server.rs`) only extracts the identity and the elicitation; the
 //! confirmation is passed in as `ask`, so every path that must file nothing is testable without a client.
 //!
-//! `Ok` is text for the model; `Err` is text too, returned as a tool error.
+//! `Ok` is text for the model; `Err` is text too, returned as a tool error. Both carry what came of
+//! the call, which `http.rs` counts.
 
 use std::future::Future;
 
 use rmcp::schemars;
 use serde::Deserialize;
 
+use crate::call::Told;
 use crate::config::{Identity, Language};
 use crate::metrics::{
     Metrics, LANGUAGE_SKIPPED, REQUEST_FAILURES, REQUEST_SKIPPED, SEERR_FAILURES,
@@ -176,7 +178,7 @@ fn requested_by(media: &MediaInfo) -> String {
 
 /// Counts a fault and words it for the model. An answer variant out of place (a 409 on a GET, say)
 /// is a response this client does not understand, so it counts as `unexpected`.
-fn fault(metrics: &Metrics, e: &SeerrError) -> String {
+fn fault(metrics: &Metrics, e: &SeerrError) -> Told {
     let kind = match e {
         SeerrError::Unreachable => "unreachable",
         SeerrError::Http5xx(_) => "http_5xx",
@@ -185,12 +187,13 @@ fn fault(metrics: &Metrics, e: &SeerrError) -> String {
     };
     metrics.inc(SEERR_FAILURES, kind);
     tracing::warn!(?e, "seerr call failed");
-    match e {
+    let text = match e {
         SeerrError::PermissionDenied => {
             "Seerr refused: this account may not request this. Nothing was requested.".to_string()
         }
         _ => format!("Seerr is not answering properly right now ({kind}). Try again later."),
-    }
+    };
+    Told::new("failed", text)
 }
 
 fn availability(media: Option<&MediaInfo>) -> String {
@@ -231,7 +234,7 @@ async fn matches(
     who: &Identity,
     query: &str,
     shown: usize,
-) -> Result<Matches, String> {
+) -> Result<Matches, Told> {
     let mut found = Matches {
         hits: Vec::new(),
         unread: true,
@@ -244,7 +247,7 @@ async fn matches(
         let (hits, more) = match read {
             Ok(read) => read,
             Err(_) if !found.hits.is_empty() => break,
-            Err(text) => return Err(text),
+            Err(told) => return Err(told),
         };
         found.hits.extend(hits);
         found.unread = more;
@@ -285,7 +288,7 @@ pub async fn search_media(
     who: &Identity,
     query: &str,
     skip: u32,
-) -> Result<String, String> {
+) -> Result<Told, Told> {
     let (user, lang) = (who.seerr_user_id, who.language);
     // In a one-language household the second call repeats the first, and its title is dropped as a
     // duplicate.
@@ -300,11 +303,12 @@ pub async fn search_media(
         found = matches(seerr, metrics, who, bare, last).await?;
     }
     if found.hits.is_empty() && found.unread {
-        return Ok(format!(
+        let text = format!(
             "The first results for {:?} are all people or collections, not films or series. Search \
              again with more words of the title.",
             clean(query, MAX_TITLE)
-        ));
+        );
+        return Ok(Told::new("not_found", text));
     }
     if found.hits.is_empty() {
         // Search matches every translation, so a different title or a single word is the next try.
@@ -312,21 +316,23 @@ pub async fn search_media(
         // searched 8 to 21 times while the person waited. The same text answers the retry's own miss,
         // so it says which case it is, per title since one chat asks for several: an unconditional
         // "try one more" chained retries (2 to 7).
-        return Ok(format!(
+        let text = format!(
             "Nothing found for {:?}. The search matches whole words of a title in any language. If \
              this was your first search for it, check the exact title with a web search if you have one, and \
              try one more, with the English or original title or one distinctive word of it. If it was \
              already your second, stop searching: tell the person nothing matched, offer up to 3 \
              similar titles you know of, and ask what else they remember of it.",
             clean(query, MAX_TITLE)
-        ));
+        );
+        return Ok(Told::new("not_found", text));
     }
     let total = found.hits.len();
     if skip >= total {
-        return Ok(format!(
+        let text = format!(
             "No match after the first {total}.{}",
             what_is_left(&found, skip, total)
-        ));
+        );
+        return Ok(Told::new("no_more", text));
     }
     let left = what_is_left(&found, skip, last.min(total));
     // Each hit's details in both languages, every call at once: six round trips cost one.
@@ -355,7 +361,12 @@ pub async fn search_media(
         };
         lines.push(format!("- {label}: {}", availability(d.media.as_ref())));
     }
-    Ok(lines.join("\n") + &left)
+    let outcome = if left.is_empty() {
+        "found"
+    } else {
+        "found_more"
+    };
+    Ok(Told::new(outcome, lines.join("\n") + &left))
 }
 
 /// Which of `wanted` seasons Seerr already covers (pending, processing, partly or fully available).
@@ -390,38 +401,39 @@ fn confirmation(d: &Details, media_type: MediaType, seasons: &[u32], lang: Langu
     )
 }
 
-/// The seasons to file, or why nothing will be asked. `Ok(Err(text))` is an answer for the user
-/// (already covered); `Err(text)` is a bad argument.
+/// The seasons to file, or why nothing will be asked. `Ok(Err(told))` is an answer for the user
+/// (already covered); `Err(told)` is a bad argument.
 fn seasons_to_file(
     d: &Details,
     wanted: Option<&Seasons>,
     metrics: &Metrics,
-) -> Result<Result<Vec<u32>, String>, String> {
+) -> Result<Result<Vec<u32>, Told>, Told> {
+    let bad = |text| Told::new("bad_seasons", text);
     let wanted = match wanted {
         None => {
-            return Err(format!(
+            return Err(bad(format!(
                 "Say which seasons of {} to request: {}, or \"all\".",
                 title_year(d),
                 list(&d.seasons)
-            ))
+            )))
         }
         Some(Seasons::All(_)) => d.seasons.clone(),
         Some(Seasons::List(list_)) => {
-            if let Some(bad) = list_.iter().find(|n| !d.seasons.contains(n)) {
-                return Err(format!(
-                    "{} has no season {bad}; its seasons are {}.",
+            if let Some(n) = list_.iter().find(|n| !d.seasons.contains(n)) {
+                return Err(bad(format!(
+                    "{} has no season {n}; its seasons are {}.",
                     title_year(d),
                     list(&d.seasons)
-                ));
+                )));
             }
             list_.clone()
         }
     };
     if wanted.is_empty() {
-        return Err(format!(
+        return Err(bad(format!(
             "Say which seasons of {} to request.",
             title_year(d)
-        ));
+        )));
     }
     let open: Vec<u32> = wanted
         .iter()
@@ -437,17 +449,18 @@ fn seasons_to_file(
     Ok(Err(already(d, all_available, metrics)))
 }
 
-fn already(d: &Details, available: bool, metrics: &Metrics) -> String {
+fn already(d: &Details, available: bool, metrics: &Metrics) -> Told {
     if available {
         metrics.inc(REQUEST_SKIPPED, "already_available");
-        return format!("{} is already available on Jellyfin.", title_year(d));
+        let text = format!("{} is already available on Jellyfin.", title_year(d));
+        return Told::new("already_available", text);
     }
     metrics.inc(REQUEST_SKIPPED, "duplicate");
     let by = d
         .media
         .as_ref()
         .map_or_else(|| "requested".to_string(), requested_by);
-    format!("{} was already {by}.", title_year(d))
+    Told::new("duplicate", format!("{} was already {by}.", title_year(d)))
 }
 
 /// `can_ask`: the client declared form elicitation. `ask` shows the confirmation and returns the
@@ -464,7 +477,7 @@ pub async fn request_media<F, Fut>(
     can_ask: bool,
     ask: F,
     cancelled: impl Fn() -> bool,
-) -> Result<String, String>
+) -> Result<Told, Told>
 where
     F: FnOnce(String) -> Fut,
     Fut: Future<Output = Answer>,
@@ -473,11 +486,11 @@ where
     let who = &writing_in(who, args.language.as_deref(), metrics);
     if !can_ask {
         metrics.inc(REQUEST_FAILURES, "elicitation_unsupported");
-        return Ok(
+        return Ok(Told::new(
+            "cannot_ask",
             "This chat cannot ask for a confirmation, so nothing was requested. \
-                   Use Seerr's web page instead."
-                .to_string(),
-        );
+             Use Seerr's web page instead.",
+        ));
     }
     let user = who.seerr_user_id;
     let lang = who.language.code();
@@ -491,10 +504,11 @@ where
             Some(5) => return Ok(already(&d, true, metrics)),
             Some(2..=4) => return Ok(already(&d, false, metrics)),
             Some(6) => {
-                return Ok(format!(
+                let text = format!(
                     "{} is blocklisted in Seerr and cannot be requested.",
                     title_year(&d)
-                ))
+                );
+                return Ok(Told::new("blocklisted", text));
             }
             _ => Vec::new(),
         },
@@ -508,16 +522,16 @@ where
         Answer::Accepted if !cancelled() => {}
         Answer::Declined => {
             metrics.inc(REQUEST_SKIPPED, "declined");
-            return Ok(not_requested(who.language).to_string());
+            return Ok(Told::new("declined", not_requested(who.language)));
         }
         Answer::Dismissed => {
             metrics.inc(REQUEST_SKIPPED, "unanswered");
-            return Ok(no_answer(who.language).to_string());
+            return Ok(Told::new("unanswered", no_answer(who.language)));
         }
         // No answer in time, or an accept that arrived after the call was abandoned.
         Answer::Accepted | Answer::NoAnswer => {
             metrics.inc(REQUEST_FAILURES, "timeout");
-            return Ok(no_answer(who.language).to_string());
+            return Ok(Told::new("unanswered", no_answer(who.language)));
         }
     }
 
@@ -525,10 +539,13 @@ where
         .request(user, args.media_type, args.tmdb_id, Some(&seasons))
         .await;
     match filed {
-        Ok(()) => Ok(format!(
-            "Requested {}{}.",
-            title_year(&d),
-            seasons_phrase(&seasons, "season", "seasons")
+        Ok(()) => Ok(Told::new(
+            "requested",
+            format!(
+                "Requested {}{}.",
+                title_year(&d),
+                seasons_phrase(&seasons, "season", "seasons")
+            ),
         )),
         Err(SeerrError::Duplicate) => {
             // Someone filed between the re-read and the POST: read back who.
@@ -541,7 +558,10 @@ where
         Err(SeerrError::NothingToRequest) => Ok(already(&d, true, metrics)),
         Err(SeerrError::Quota) => {
             metrics.inc(REQUEST_SKIPPED, "quota");
-            Ok("Not requested: your Seerr quota is used up for now.".to_string())
+            Ok(Told::new(
+                "quota",
+                "Not requested: your Seerr quota is used up for now.",
+            ))
         }
         Err(e) => Err(fault(metrics, &e)),
     }
@@ -549,18 +569,14 @@ where
 
 /// # Errors
 /// A Seerr fault, counted, as text.
-pub async fn my_requests(
-    seerr: &Seerr,
-    metrics: &Metrics,
-    who: &Identity,
-) -> Result<String, String> {
+pub async fn my_requests(seerr: &Seerr, metrics: &Metrics, who: &Identity) -> Result<Told, Told> {
     let user = who.seerr_user_id;
     let rows = seerr
         .user_requests(user, MY_REQUESTS)
         .await
         .map_err(|e| fault(metrics, &e))?;
     if rows.is_empty() {
-        return Ok("No requests yet.".to_string());
+        return Ok(Told::new("none", "No requests yet."));
     }
     let mut lines = Vec::new();
     for r in rows {
@@ -589,5 +605,5 @@ pub async fn my_requests(
             }
         ));
     }
-    Ok(lines.join("\n"))
+    Ok(Told::new("listed", lines.join("\n")))
 }

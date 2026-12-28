@@ -114,7 +114,7 @@ Report a vulnerability as [security.md](security.md) describes.
 
 ## Metrics
 
-Every counter carries a `kind` label, and every kind is registered at zero so an alert can read it
+These counters carry a `kind` label, and every kind is registered at zero so an alert can read it
 before the first event.
 
 | Counter | Kinds |
@@ -131,6 +131,23 @@ The `_failures_total` counters are faults worth an alert; the `_skipped_total` o
 `language_skipped` counts a confirmation shown in the person's own language because the one the model
 named has no file in `locales/`. A region or script is dropped first (`en-US` is `en`), and a blank
 value is no language at all, so neither is counted.
+
+Every answered tool call is counted too, by `tool`, also from zero:
+
+| Series | What |
+|--------|------|
+| `seerr_mcp_tool_calls_total` | calls, by `outcome` |
+| `seerr_mcp_tool_duration_seconds` | histogram of the time taken, without the wait for the person's confirmation |
+| `seerr_mcp_tool_answer_bytes` | histogram of the size of the answer's text |
+
+| Tool | Outcomes |
+|------|----------|
+| `search_media` | `found`, `found_more`, `no_more`, `not_found`, `failed` |
+| `request_media` | `requested`, `duplicate`, `already_available`, `declined`, `unanswered`, `quota`, `blocklisted`, `bad_seasons`, `cannot_ask`, `failed` |
+| `my_requests` | `listed`, `none`, `failed` |
+
+`failed` is a backend that failed, which the counters above split by cause. No label names a person or
+a title.
 
 ## Add a language
 

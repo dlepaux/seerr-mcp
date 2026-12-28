@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use seerr_mcp::call::Told;
 use seerr_mcp::config::{Identity, Language, SeerrUserId};
 use seerr_mcp::metrics::Metrics;
 use seerr_mcp::seerr::{MediaType, Seerr};
@@ -129,13 +130,35 @@ fn answering(
     }
 }
 
+/// Counting an outcome the tool does not declare panics here; in a release it would only start a
+/// series late.
+fn declared(tool: &str, outcome: &str) {
+    Metrics::new().answered(tool, outcome, 0, std::time::Duration::ZERO);
+}
+
+/// The text of an answer that came to `outcome`, which is what the metrics count.
+fn told(tool: &str, out: Result<Told, Told>, outcome: &str) -> String {
+    let told = out.expect("an answer, not a tool error");
+    assert_eq!(told.outcome, outcome, "{}", told.text);
+    declared(tool, outcome);
+    told.text
+}
+
+/// The text of a tool error that came to `outcome`.
+fn refused(tool: &str, out: Result<Told, Told>, outcome: &str) -> String {
+    let told = out.expect_err("a tool error");
+    assert_eq!(told.outcome, outcome, "{}", told.text);
+    declared(tool, outcome);
+    told.text
+}
+
 async fn run(
     seerr: &Seerr,
     metrics: &Metrics,
     args: RequestArgs,
     answer: Answer,
     cancelled: bool,
-) -> (Result<String, String>, Vec<String>) {
+) -> (Result<Told, Told>, Vec<String>) {
     run_as(&alice(), seerr, metrics, args, answer, cancelled).await
 }
 
@@ -146,7 +169,7 @@ async fn run_as(
     args: RequestArgs,
     answer: Answer,
     cancelled: bool,
-) -> (Result<String, String>, Vec<String>) {
+) -> (Result<Told, Told>, Vec<String>) {
     let asked = std::sync::Mutex::new(Vec::new());
     let out = tools::request_media(
         seerr,
@@ -169,20 +192,23 @@ async fn files_nothing_when_the_client_cannot_confirm() {
         seerr_with(vec![get("/api/v1/movie/1022789", paddington(Value::Null))]).await;
     let metrics = Metrics::new();
     let calls = AtomicUsize::new(0);
-    let out = tools::request_media(
-        &seerr,
-        &metrics,
-        &alice(),
-        film(1022789),
-        false,
-        |_| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            std::future::ready(Answer::Accepted)
-        },
-        || false,
-    )
-    .await
-    .unwrap();
+    let out = told(
+        "request_media",
+        tools::request_media(
+            &seerr,
+            &metrics,
+            &alice(),
+            film(1022789),
+            false,
+            |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(Answer::Accepted)
+            },
+            || false,
+        )
+        .await,
+        "cannot_ask",
+    );
     assert!(out.contains("confirm"), "{out}");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(posts(&server).await, 0);
@@ -214,7 +240,7 @@ async fn an_accepted_film_is_filed_as_the_user() {
         asked,
         vec!["Demander « Paddington au Pérou » (2024), film ?"]
     );
-    assert!(out.unwrap().contains("Paddington au Pérou"));
+    assert!(told("request_media", out, "requested").contains("Paddington au Pérou"));
     assert_eq!(posts(&server).await, 1);
 }
 
@@ -240,7 +266,7 @@ async fn the_confirmation_names_the_series_and_season() {
     )
     .await;
     assert_eq!(asked, vec!["Demander « Bluey » (2018), série, saison 3 ?"]);
-    out.unwrap();
+    told("request_media", out, "requested");
     drop(server);
 }
 
@@ -273,7 +299,7 @@ async fn all_expands_to_the_seasons_not_yet_covered() {
         asked[0]
     );
     assert!(!asked[0].contains("Request"), "{}", asked[0]);
-    out.unwrap();
+    told("request_media", out, "requested");
     drop(server);
 }
 
@@ -288,7 +314,7 @@ async fn an_unknown_season_is_refused_before_asking() {
         false,
     )
     .await;
-    let msg = out.unwrap_err();
+    let msg = refused("request_media", out, "bad_seasons");
     assert!(msg.contains('9') && msg.contains("1, 2, 3"), "{msg}");
     assert!(asked.is_empty());
     assert_eq!(posts(&server).await, 0);
@@ -302,7 +328,7 @@ async fn a_series_without_seasons_is_refused_before_asking() {
         ..series(Seasons::List(vec![]))
     };
     let (out, asked) = run(&seerr, &Metrics::new(), args, Answer::Accepted, false).await;
-    assert!(out.unwrap_err().contains("1, 2, 3"));
+    assert!(refused("request_media", out, "bad_seasons").contains("1, 2, 3"));
     assert!(asked.is_empty());
     assert_eq!(posts(&server).await, 0);
 }
@@ -313,7 +339,7 @@ async fn declining_files_nothing() {
         seerr_with(vec![get("/api/v1/movie/1022789", paddington(Value::Null))]).await;
     let metrics = Metrics::new();
     let (out, asked) = run(&seerr, &metrics, film(1022789), Answer::Declined, false).await;
-    assert_eq!(out.unwrap(), DECLINED);
+    assert_eq!(told("request_media", out, "declined"), DECLINED);
     assert_eq!(asked.len(), 1);
     assert_eq!(posts(&server).await, 0);
     assert_eq!(
@@ -329,7 +355,7 @@ async fn a_dismissed_prompt_is_neither_a_refusal_nor_a_fault() {
         seerr_with(vec![get("/api/v1/movie/1022789", paddington(Value::Null))]).await;
     let metrics = Metrics::new();
     let (out, _) = run(&seerr, &metrics, film(1022789), Answer::Dismissed, false).await;
-    assert_eq!(out.unwrap(), UNANSWERED);
+    assert_eq!(told("request_media", out, "unanswered"), UNANSWERED);
     assert_eq!(posts(&server).await, 0);
     let skipped = |kind| counter(&metrics, "seerr_mcp_request_skipped_total", kind);
     assert_eq!(
@@ -348,7 +374,7 @@ async fn no_answer_files_nothing() {
         seerr_with(vec![get("/api/v1/movie/1022789", paddington(Value::Null))]).await;
     let metrics = Metrics::new();
     let (out, _) = run(&seerr, &metrics, film(1022789), Answer::NoAnswer, false).await;
-    assert_eq!(out.unwrap(), UNANSWERED);
+    assert_eq!(told("request_media", out, "unanswered"), UNANSWERED);
     assert_eq!(posts(&server).await, 0);
     assert_eq!(
         counter(&metrics, "seerr_mcp_request_failures_total", "timeout"),
@@ -394,7 +420,7 @@ async fn an_english_writer_on_a_french_profile_is_asked_in_english() {
             "{code:?}"
         );
         assert_eq!(
-            out.unwrap(),
+            told("request_media", out, "declined"),
             "Not requested. Tell me if you change your mind."
         );
         assert_eq!(posts(&server).await, 0);
@@ -421,7 +447,7 @@ async fn without_a_language_the_profile_s_is_used_and_not_counted() {
             vec!["Demander « Paddington au Pérou » (2024), film ?"],
             "{code:?}"
         );
-        assert_eq!(out.unwrap(), DECLINED);
+        assert_eq!(told("request_media", out, "declined"), DECLINED);
         assert_eq!(
             counter(
                 &metrics,
@@ -452,7 +478,7 @@ async fn a_language_without_a_locale_falls_back_to_the_profile_s_and_is_counted(
             vec!["Demander « Paddington au Pérou » (2024), film ?"],
             "{code:?}"
         );
-        assert_eq!(out.unwrap(), DECLINED);
+        assert_eq!(told("request_media", out, "declined"), DECLINED);
         assert_eq!(
             counter(
                 &metrics,
@@ -482,7 +508,7 @@ async fn an_accept_after_the_call_was_cancelled_files_nothing() {
         seerr_with(vec![get("/api/v1/movie/1022789", paddington(Value::Null))]).await;
     let metrics = Metrics::new();
     let (out, _) = run(&seerr, &metrics, film(1022789), Answer::Accepted, true).await;
-    assert_eq!(out.unwrap(), UNANSWERED);
+    assert_eq!(told("request_media", out, "unanswered"), UNANSWERED);
     assert_eq!(posts(&server).await, 0);
     assert_eq!(
         counter(&metrics, "seerr_mcp_request_failures_total", "timeout"),
@@ -499,7 +525,7 @@ async fn an_available_title_is_reported_without_asking() {
     .await;
     let metrics = Metrics::new();
     let (out, asked) = run(&seerr, &metrics, film(1022789), Answer::Accepted, false).await;
-    assert!(out.unwrap().contains("already available"));
+    assert!(told("request_media", out, "already_available").contains("already available"));
     assert!(asked.is_empty());
     assert_eq!(posts(&server).await, 0);
     assert_eq!(
@@ -513,6 +539,23 @@ async fn an_available_title_is_reported_without_asking() {
 }
 
 #[tokio::test]
+async fn a_blocklisted_title_is_said_without_asking() {
+    let media = json!({"status": 6, "seasons": [], "requests": []});
+    let (server, seerr) = seerr_with(vec![get("/api/v1/movie/1022789", paddington(media))]).await;
+    let (out, asked) = run(
+        &seerr,
+        &Metrics::new(),
+        film(1022789),
+        Answer::Accepted,
+        false,
+    )
+    .await;
+    assert!(told("request_media", out, "blocklisted").contains("cannot be requested"));
+    assert!(asked.is_empty());
+    assert_eq!(posts(&server).await, 0);
+}
+
+#[tokio::test]
 async fn a_requested_title_names_who_and_when_without_asking() {
     let (server, seerr) = seerr_with(vec![get(
         "/api/v1/movie/1022789",
@@ -521,7 +564,7 @@ async fn a_requested_title_names_who_and_when_without_asking() {
     .await;
     let metrics = Metrics::new();
     let (out, asked) = run(&seerr, &metrics, film(1022789), Answer::Accepted, false).await;
-    let out = out.unwrap();
+    let out = told("request_media", out, "duplicate");
     assert!(
         out.contains("already requested by Alice on 2026-10-01"),
         "{out}"
@@ -548,9 +591,9 @@ async fn requested_seasons_already_covered_are_reported_without_asking() {
         false,
     )
     .await;
-    assert!(out
-        .unwrap()
-        .contains("already requested by Bob on 2026-10-02"));
+    assert!(
+        told("request_media", out, "duplicate").contains("already requested by Bob on 2026-10-02")
+    );
     assert!(asked.is_empty());
     assert_eq!(posts(&server).await, 0);
 }
@@ -575,8 +618,7 @@ async fn a_409_reads_back_who_requested_it() {
     let seerr = Seerr::new(&server.uri(), "k", Duration::from_secs(5));
     let metrics = Metrics::new();
     let (out, _) = run(&seerr, &metrics, film(1022789), Answer::Accepted, false).await;
-    assert!(out
-        .unwrap()
+    assert!(told("request_media", out, "duplicate")
         .contains("already requested by Alice on 2026-10-01"));
     assert_eq!(
         counter(&metrics, "seerr_mcp_request_skipped_total", "duplicate"),
@@ -593,7 +635,7 @@ async fn a_used_up_quota_is_said_and_counted() {
     .await;
     let metrics = Metrics::new();
     let (out, _) = run(&seerr, &metrics, film(1022789), Answer::Accepted, false).await;
-    assert!(out.unwrap().contains("quota"));
+    assert!(told("request_media", out, "quota").contains("quota"));
     assert_eq!(
         counter(&metrics, "seerr_mcp_request_skipped_total", "quota"),
         "1"
@@ -612,7 +654,7 @@ async fn seerr_faults_are_errors_and_counted_by_kind() {
     .await;
     let metrics = Metrics::new();
     let (out, _) = run(&seerr, &metrics, film(1022789), Answer::Accepted, false).await;
-    assert!(out.is_err());
+    refused("request_media", out, "failed");
     assert_eq!(
         counter(
             &metrics,
@@ -627,7 +669,7 @@ async fn seerr_faults_are_errors_and_counted_by_kind() {
     ])
     .await;
     let (out, _) = run(&seerr, &metrics, film(1022789), Answer::Accepted, false).await;
-    assert!(out.is_err());
+    refused("request_media", out, "failed");
     assert_eq!(
         counter(&metrics, "seerr_mcp_seerr_failures_total", "http_5xx"),
         "1"
@@ -635,7 +677,7 @@ async fn seerr_faults_are_errors_and_counted_by_kind() {
 
     let dead = Seerr::new("http://127.0.0.1:9", "k", Duration::from_secs(2));
     let (out, _) = run(&dead, &metrics, film(1022789), Answer::Accepted, false).await;
-    assert!(out.is_err());
+    refused("request_media", out, "failed");
     assert_eq!(
         counter(&metrics, "seerr_mcp_seerr_failures_total", "unreachable"),
         "1"
@@ -669,9 +711,11 @@ async fn search_gives_the_top_three_without_overviews() {
         get("/api/v1/movie/3", json!({"title": "Fourth"})),
     ])
     .await;
-    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "paddington", 0)
-        .await
-        .unwrap();
+    let out = told(
+        "search_media",
+        tools::search_media(&seerr, &Metrics::new(), &alice(), "paddington", 0).await,
+        "found_more",
+    );
     assert!(!out.contains("SECRET OVERVIEW"), "{out}");
     assert!(!out.contains("Fourth"), "top 3 only: {out}");
     assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
@@ -716,10 +760,9 @@ async fn seerr_with_films(pages: &[&[u32]]) -> (MockServer, Seerr) {
     seerr_with(mocks).await
 }
 
-async fn films_after(seerr: &Seerr, skip: u32) -> String {
-    tools::search_media(seerr, &Metrics::new(), &alice(), "film", skip)
-        .await
-        .unwrap()
+async fn films_after(seerr: &Seerr, skip: u32, outcome: &str) -> String {
+    let out = tools::search_media(seerr, &Metrics::new(), &alice(), "film", skip).await;
+    told("search_media", out, outcome)
 }
 
 fn film_lines(ids: &[u32]) -> String {
@@ -734,15 +777,18 @@ fn film_lines(ids: &[u32]) -> String {
 async fn a_cut_search_says_so_and_skip_gives_the_rest() {
     let (_server, seerr) = seerr_with_films(&[&[1, 2, 3, 4, 5]]).await;
     assert_eq!(
-        films_after(&seerr, 0).await,
+        films_after(&seerr, 0, "found_more").await,
         film_lines(&[1, 2, 3])
             + "\n\nFor you, not to repeat: these are matches 1 to 3 of 5. Say that there are more; \
                skip 3 gives the next ones."
     );
-    assert_eq!(films_after(&seerr, 3).await, film_lines(&[4, 5]));
-    assert_eq!(films_after(&seerr, 5).await, "No match after the first 5.");
+    assert_eq!(films_after(&seerr, 3, "found").await, film_lines(&[4, 5]));
     assert_eq!(
-        films_after(&seerr, u32::MAX).await,
+        films_after(&seerr, 5, "no_more").await,
+        "No match after the first 5."
+    );
+    assert_eq!(
+        films_after(&seerr, u32::MAX, "no_more").await,
         "No match after the first 5."
     );
 }
@@ -750,16 +796,22 @@ async fn a_cut_search_says_so_and_skip_gives_the_rest() {
 #[tokio::test]
 async fn a_search_that_shows_every_match_adds_nothing() {
     let (_server, seerr) = seerr_with_films(&[&[1, 2, 3]]).await;
-    assert_eq!(films_after(&seerr, 0).await, film_lines(&[1, 2, 3]));
+    assert_eq!(
+        films_after(&seerr, 0, "found").await,
+        film_lines(&[1, 2, 3])
+    );
 }
 
 // The first page holds three films and a person: only the second tells there is a fourth.
 #[tokio::test]
 async fn matches_on_seerrs_next_pages_count_and_are_reached() {
     let (_server, seerr) = seerr_with_films(&[&[1, 2, 3], &[4, 5], &[6]]).await;
-    let first = films_after(&seerr, 0).await;
+    let first = films_after(&seerr, 0, "found_more").await;
     assert!(first.contains("matches 1 to 3 of at least 5."), "{first}");
-    assert_eq!(films_after(&seerr, 3).await, film_lines(&[4, 5, 6]));
+    assert_eq!(
+        films_after(&seerr, 3, "found").await,
+        film_lines(&[4, 5, 6])
+    );
 }
 
 #[tokio::test]
@@ -778,9 +830,11 @@ async fn a_fault_on_a_later_page_is_counted_and_keeps_the_matches_read() {
     ])
     .await;
     let metrics = Metrics::new();
-    let out = tools::search_media(&seerr, &metrics, &alice(), "film", 0)
-        .await
-        .unwrap();
+    let out = told(
+        "search_media",
+        tools::search_media(&seerr, &metrics, &alice(), "film", 0).await,
+        "found_more",
+    );
     assert!(out.starts_with(&film_lines(&[1])), "{out}");
     assert!(out.contains("there may be more matches"), "{out}");
     assert_eq!(
@@ -793,9 +847,11 @@ async fn a_fault_on_a_later_page_is_counted_and_keeps_the_matches_read() {
 #[tokio::test]
 async fn pages_of_people_are_not_told_as_nothing_found() {
     let (server, seerr) = seerr_with_films(&[&[], &[], &[], &[], &[], &[]]).await;
-    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "smith 2024", 0)
-        .await
-        .unwrap();
+    let out = told(
+        "search_media",
+        tools::search_media(&seerr, &Metrics::new(), &alice(), "smith 2024", 0).await,
+        "not_found",
+    );
     assert!(out.contains("not films or series"), "{out}");
     assert_eq!(server.received_requests().await.unwrap().len(), 5);
 }
@@ -803,10 +859,10 @@ async fn pages_of_people_are_not_told_as_nothing_found() {
 #[tokio::test]
 async fn a_search_stops_at_five_pages_and_says_there_may_be_more() {
     let (server, seerr) = seerr_with_films(&[&[1], &[2], &[3], &[4], &[5], &[6]]).await;
-    let out = films_after(&seerr, 3).await;
+    let out = films_after(&seerr, 3, "found_more").await;
     assert!(out.starts_with(&film_lines(&[4, 5])), "{out}");
     assert!(out.contains("there may be more matches"), "{out}");
-    let past = films_after(&seerr, 5).await;
+    let past = films_after(&seerr, 5, "no_more").await;
     assert!(past.starts_with("No match after the first 5."), "{past}");
     assert!(past.contains("there may be more matches"), "{past}");
     let read = server.received_requests().await.unwrap();
@@ -845,9 +901,11 @@ async fn a_hit_shows_its_french_and_english_titles_on_one_line() {
         ),
     ])
     .await;
-    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "The Dinner Game", 0)
-        .await
-        .unwrap();
+    let out = told(
+        "search_media",
+        tools::search_media(&seerr, &Metrics::new(), &alice(), "The Dinner Game", 0).await,
+        "found",
+    );
     assert!(
         out.contains(
             "film « Le Dîner de cons » / « The Dinner Game » (1998), tmdb 9421: not requested yet"
@@ -880,9 +938,11 @@ async fn the_person_s_language_comes_first_and_a_third_original_is_named() {
         ),
     ])
     .await;
-    let out = tools::search_media(&seerr, &Metrics::new(), &bob(), "x", 0)
-        .await
-        .unwrap();
+    let out = told(
+        "search_media",
+        tools::search_media(&seerr, &Metrics::new(), &bob(), "x", 0).await,
+        "found",
+    );
     assert!(
         out.contains("film « Machine Gun McCain » / « Les Intouchables » (original « Gli intoccabili », 1969), tmdb 45138"),
         "{out}"
@@ -905,9 +965,11 @@ async fn a_series_carries_both_names_too() {
         ),
     ])
     .await;
-    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "x", 0)
-        .await
-        .unwrap();
+    let out = told(
+        "search_media",
+        tools::search_media(&seerr, &Metrics::new(), &alice(), "x", 0).await,
+        "found",
+    );
     assert!(
         out.contains("series « Le Bureau des légendes » / « The Bureau » (2015), tmdb 1"),
         "{out}"
@@ -935,9 +997,11 @@ async fn details_calls_run_concurrently() {
         .await;
     let seerr = Seerr::new(&server.uri(), "admin-key", Duration::from_secs(5));
     let start = std::time::Instant::now();
-    tools::search_media(&seerr, &Metrics::new(), &alice(), "x", 0)
-        .await
-        .unwrap();
+    told(
+        "search_media",
+        tools::search_media(&seerr, &Metrics::new(), &alice(), "x", 0).await,
+        "found",
+    );
     let details = server
         .received_requests()
         .await
@@ -966,18 +1030,22 @@ async fn titles_are_capped() {
         get("/api/v1/movie/2", json!({"title": long})),
     ])
     .await;
-    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "x", 0)
-        .await
-        .unwrap();
+    let out = told(
+        "search_media",
+        tools::search_media(&seerr, &Metrics::new(), &alice(), "x", 0).await,
+        "found",
+    );
     assert!(out.len() < 400, "{}", out.len());
 }
 
 #[tokio::test]
 async fn search_with_no_hits_says_so() {
     let (_server, seerr) = seerr_with(vec![get("/api/v1/search", json!({"results": []}))]).await;
-    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "zzz", 0)
-        .await
-        .unwrap();
+    let out = told(
+        "search_media",
+        tools::search_media(&seerr, &Metrics::new(), &alice(), "zzz", 0).await,
+        "not_found",
+    );
     assert!(out.contains("Nothing found"), "{out}");
     // Search ignores language, so another title or one distinctive word is the model's next move.
     // The server cannot count retries, so the bound and the way out are in the text itself. The
@@ -1023,9 +1091,11 @@ async fn a_trailing_year_is_dropped_when_it_finds_nothing() {
             .mount(&server)
             .await;
         let seerr = Seerr::new(&server.uri(), "admin-key", Duration::from_secs(5));
-        let out = tools::search_media(&seerr, &Metrics::new(), &alice(), query, 0)
-            .await
-            .unwrap();
+        let out = told(
+            "search_media",
+            tools::search_media(&seerr, &Metrics::new(), &alice(), query, 0).await,
+            "found",
+        );
         assert!(out.contains("tmdb 981063"), "{query}: {out}");
     }
 }
@@ -1035,9 +1105,11 @@ async fn a_trailing_year_is_dropped_when_it_finds_nothing() {
 async fn a_query_without_a_year_is_searched_once() {
     let (server, seerr) = seerr_with(vec![get("/api/v1/search", json!({"results": []}))]).await;
     for query in ["Arnaque crime et botanique", "Blade Runner 2049", "1917"] {
-        tools::search_media(&seerr, &Metrics::new(), &alice(), query, 0)
-            .await
-            .unwrap();
+        told(
+            "search_media",
+            tools::search_media(&seerr, &Metrics::new(), &alice(), query, 0).await,
+            "not_found",
+        );
     }
     let searches = server
         .received_requests()
@@ -1074,9 +1146,11 @@ async fn my_requests_gives_three_statuses_and_titles() {
         get("/api/v1/movie/3", json!({"title": "Three"})),
     ])
     .await;
-    let out = tools::my_requests(&seerr, &Metrics::new(), &alice())
-        .await
-        .unwrap();
+    let out = told(
+        "my_requests",
+        tools::my_requests(&seerr, &Metrics::new(), &alice()).await,
+        "listed",
+    );
     assert!(
         out.contains("« Paddington au Pérou » (2024), 2026-10-12: ready on Jellyfin"),
         "{out}"
@@ -1093,9 +1167,11 @@ async fn my_requests_gives_three_statuses_and_titles() {
 async fn my_requests_with_none_says_so() {
     let (_server, seerr) =
         seerr_with(vec![get("/api/v1/user/7/requests", json!({"results": []}))]).await;
-    let out = tools::my_requests(&seerr, &Metrics::new(), &alice())
-        .await
-        .unwrap();
+    let out = told(
+        "my_requests",
+        tools::my_requests(&seerr, &Metrics::new(), &alice()).await,
+        "none",
+    );
     assert!(out.contains("No requests yet"), "{out}");
 }
 
@@ -1107,15 +1183,17 @@ async fn an_unknown_answer_from_seerr_counts_as_unexpected() {
     .await;
     let metrics = Metrics::new();
     let (out, _) = run(&seerr, &metrics, film(1), Answer::Accepted, false).await;
-    assert!(out.is_err());
+    refused("request_media", out, "failed");
     let (_server, seerr) = seerr_with(vec![get(
         "/api/v1/user/7/requests",
         json!({"results": "no"}),
     )])
     .await;
-    assert!(tools::my_requests(&seerr, &metrics, &alice())
-        .await
-        .is_err());
+    refused(
+        "my_requests",
+        tools::my_requests(&seerr, &metrics, &alice()).await,
+        "failed",
+    );
     assert_eq!(
         counter(&metrics, "seerr_mcp_seerr_failures_total", "unexpected"),
         "2"
@@ -1137,7 +1215,7 @@ async fn an_english_speaker_is_asked_in_english_only() {
     .await;
     assert_eq!(asked, vec!["Request \"Bluey\" (2018), series, season 3?"]);
     assert_eq!(
-        out.unwrap(),
+        told("request_media", out, "declined"),
         "Not requested. Tell me if you change your mind."
     );
     drop(server);
