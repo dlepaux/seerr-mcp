@@ -244,6 +244,36 @@ async fn end_to_end_an_accepted_request_is_filed_as_the_token_holder() {
 }
 
 #[tokio::test]
+async fn end_to_end_a_search_takes_skip() {
+    let seerr = MockServer::start().await;
+    let hits: Vec<_> = (1..=4)
+        .map(|id| json!({"mediaType": "movie", "id": id}))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": hits})))
+        .mount(&seerr)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/movie/4"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"title": "Fourth"})))
+        .mount(&seerr)
+        .await;
+    let base = serve(app(&seerr.uri())).await;
+    let chat = Chat {
+        answer: None,
+        asked: Arc::default(),
+    };
+    let args = json!({"query": "film", "skip": 3});
+    let result = call(&base, ALICE_TOKEN, chat, "search_media", args).await;
+    assert!(
+        text(&result).contains("« Fourth », tmdb 4"),
+        "{}",
+        text(&result)
+    );
+}
+
+#[tokio::test]
 async fn end_to_end_another_token_acts_as_another_user() {
     let seerr = MockServer::start().await;
     Mock::given(method("GET"))
