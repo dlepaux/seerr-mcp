@@ -161,7 +161,8 @@ fn to_result(out: Result<String, String>) -> CallToolResult {
 #[tool_router]
 impl SeerrMcp {
     #[tool(
-        description = "Find a film or series in Seerr. Gives 3 matches at a time, and says when there are more: type, title, year, TMDB id, \
+        description = "Find a film or series in Seerr. Gives 3 matches at a time, and says when there are more: \
+                       type, title, year, TMDB id, \
                        whether it is available, requested (by whom, when) or not yet, and a series' season numbers.",
         annotations(read_only_hint = true)
     )]
