@@ -134,6 +134,8 @@ pub struct SeerrMcp {
 pub struct SearchArgs {
     /// A title, as the user said it.
     pub query: String,
+    /// To see the next matches of the same query: the number the last answer gave. Omit on a first search.
+    pub skip: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -159,7 +161,7 @@ fn to_result(out: Result<String, String>) -> CallToolResult {
 #[tool_router]
 impl SeerrMcp {
     #[tool(
-        description = "Find a film or series in Seerr. Gives the top 3 matches: type, title, year, TMDB id, \
+        description = "Find a film or series in Seerr. Gives 3 matches at a time, and says when there are more: type, title, year, TMDB id, \
                        whether it is available, requested (by whom, when) or not yet, and a series' season numbers.",
         annotations(read_only_hint = true)
     )]
@@ -170,7 +172,14 @@ impl SeerrMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let who = caller(&ctx)?;
         Ok(to_result(
-            tools::search_media(&self.app.seerr, &self.app.metrics, &who, &args.query).await,
+            tools::search_media(
+                &self.app.seerr,
+                &self.app.metrics,
+                &who,
+                &args.query,
+                args.skip.unwrap_or(0),
+            )
+            .await,
         ))
     }
 

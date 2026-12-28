@@ -669,7 +669,7 @@ async fn search_gives_the_top_three_without_overviews() {
         get("/api/v1/movie/3", json!({"title": "Fourth"})),
     ])
     .await;
-    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "paddington")
+    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "paddington", 0)
         .await
         .unwrap();
     assert!(!out.contains("SECRET OVERVIEW"), "{out}");
@@ -687,6 +687,94 @@ async fn search_gives_the_top_three_without_overviews() {
         "{out}"
     );
     assert!(out.contains("tmdb 2: not requested yet"), "{out}");
+}
+
+/// A search whose pages hold these film ids, each film titled "Film <id>".
+async fn seerr_with_films(pages: &[&[u32]]) -> (MockServer, Seerr) {
+    let mut mocks = Vec::new();
+    for (i, ids) in pages.iter().enumerate() {
+        let hits: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"mediaType": "movie", "id": id}))
+            .chain([json!({"mediaType": "person", "id": 9000})])
+            .collect();
+        mocks.push(
+            Mock::given(method("GET"))
+                .and(path("/api/v1/search"))
+                .and(query_param("page", (i + 1).to_string()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    json!({"page": i + 1, "totalPages": pages.len(), "results": hits}),
+                )),
+        );
+        for id in *ids {
+            mocks.push(get(
+                &format!("/api/v1/movie/{id}"),
+                json!({"title": format!("Film {id}")}),
+            ));
+        }
+    }
+    seerr_with(mocks).await
+}
+
+async fn films_after(seerr: &Seerr, skip: u32) -> String {
+    tools::search_media(seerr, &Metrics::new(), &alice(), "film", skip)
+        .await
+        .unwrap()
+}
+
+fn film_lines(ids: &[u32]) -> String {
+    ids.iter()
+        .map(|id| format!("- film « Film {id} », tmdb {id}: not requested yet"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// Three matches shown bare read as all of them, so the one the person meant was "not found".
+#[tokio::test]
+async fn a_cut_search_says_so_and_skip_gives_the_rest() {
+    let (_server, seerr) = seerr_with_films(&[&[1, 2, 3, 4, 5]]).await;
+    assert_eq!(
+        films_after(&seerr, 0).await,
+        film_lines(&[1, 2, 3])
+            + "\n\nFor you, not to repeat: these are matches 1 to 3 of 5. Say that there are more; \
+               skip 3 gives the next ones."
+    );
+    assert_eq!(films_after(&seerr, 3).await, film_lines(&[4, 5]));
+    assert_eq!(films_after(&seerr, 5).await, "No match after the first 5.");
+    assert_eq!(
+        films_after(&seerr, u32::MAX).await,
+        "No match after the first 5."
+    );
+}
+
+#[tokio::test]
+async fn a_search_that_shows_every_match_adds_nothing() {
+    let (_server, seerr) = seerr_with_films(&[&[1, 2, 3]]).await;
+    assert_eq!(films_after(&seerr, 0).await, film_lines(&[1, 2, 3]));
+}
+
+// The first page holds three films and a person: only the second tells there is a fourth.
+#[tokio::test]
+async fn matches_on_seerrs_next_pages_count_and_are_reached() {
+    let (_server, seerr) = seerr_with_films(&[&[1, 2, 3], &[4, 5], &[6]]).await;
+    let first = films_after(&seerr, 0).await;
+    assert!(first.contains("matches 1 to 3 of at least 5."), "{first}");
+    assert_eq!(films_after(&seerr, 3).await, film_lines(&[4, 5, 6]));
+}
+
+#[tokio::test]
+async fn a_search_stops_at_five_pages_and_says_there_may_be_more() {
+    let (server, seerr) = seerr_with_films(&[&[1], &[2], &[3], &[4], &[5], &[6]]).await;
+    let out = films_after(&seerr, 3).await;
+    assert!(out.starts_with(&film_lines(&[4, 5])), "{out}");
+    assert!(out.contains("there may be more matches"), "{out}");
+    let past = films_after(&seerr, 5).await;
+    assert!(past.starts_with("No match after the first 5."), "{past}");
+    assert!(past.contains("there may be more matches"), "{past}");
+    let read = server.received_requests().await.unwrap();
+    assert!(!read
+        .iter()
+        .any(|r| r.url.query().unwrap_or("").contains("page=6")));
 }
 
 fn details_in(p: &str, lang: &str, body: Value) -> Mock {
@@ -719,7 +807,7 @@ async fn a_hit_shows_its_french_and_english_titles_on_one_line() {
         ),
     ])
     .await;
-    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "The Dinner Game")
+    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "The Dinner Game", 0)
         .await
         .unwrap();
     assert!(
@@ -754,7 +842,7 @@ async fn the_person_s_language_comes_first_and_a_third_original_is_named() {
         ),
     ])
     .await;
-    let out = tools::search_media(&seerr, &Metrics::new(), &bob(), "x")
+    let out = tools::search_media(&seerr, &Metrics::new(), &bob(), "x", 0)
         .await
         .unwrap();
     assert!(
@@ -779,7 +867,7 @@ async fn a_series_carries_both_names_too() {
         ),
     ])
     .await;
-    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "x")
+    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "x", 0)
         .await
         .unwrap();
     assert!(
@@ -809,7 +897,7 @@ async fn details_calls_run_concurrently() {
         .await;
     let seerr = Seerr::new(&server.uri(), "admin-key", Duration::from_secs(5));
     let start = std::time::Instant::now();
-    tools::search_media(&seerr, &Metrics::new(), &alice(), "x")
+    tools::search_media(&seerr, &Metrics::new(), &alice(), "x", 0)
         .await
         .unwrap();
     let details = server
@@ -840,7 +928,7 @@ async fn titles_are_capped() {
         get("/api/v1/movie/2", json!({"title": long})),
     ])
     .await;
-    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "x")
+    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "x", 0)
         .await
         .unwrap();
     assert!(out.len() < 400, "{}", out.len());
@@ -849,7 +937,7 @@ async fn titles_are_capped() {
 #[tokio::test]
 async fn search_with_no_hits_says_so() {
     let (_server, seerr) = seerr_with(vec![get("/api/v1/search", json!({"results": []}))]).await;
-    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "zzz")
+    let out = tools::search_media(&seerr, &Metrics::new(), &alice(), "zzz", 0)
         .await
         .unwrap();
     assert!(out.contains("Nothing found"), "{out}");
@@ -897,7 +985,7 @@ async fn a_trailing_year_is_dropped_when_it_finds_nothing() {
             .mount(&server)
             .await;
         let seerr = Seerr::new(&server.uri(), "admin-key", Duration::from_secs(5));
-        let out = tools::search_media(&seerr, &Metrics::new(), &alice(), query)
+        let out = tools::search_media(&seerr, &Metrics::new(), &alice(), query, 0)
             .await
             .unwrap();
         assert!(out.contains("tmdb 981063"), "{query}: {out}");
@@ -909,7 +997,7 @@ async fn a_trailing_year_is_dropped_when_it_finds_nothing() {
 async fn a_query_without_a_year_is_searched_once() {
     let (server, seerr) = seerr_with(vec![get("/api/v1/search", json!({"results": []}))]).await;
     for query in ["Arnaque crime et botanique", "Blade Runner 2049", "1917"] {
-        tools::search_media(&seerr, &Metrics::new(), &alice(), query)
+        tools::search_media(&seerr, &Metrics::new(), &alice(), query, 0)
             .await
             .unwrap();
     }
