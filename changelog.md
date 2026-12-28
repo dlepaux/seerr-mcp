@@ -1,3 +1,9 @@
+## [1.5.1](https://github.com/dlepaux/seerr-mcp/compare/v1.5.0...v1.5.1) (2026-12-28)
+
+### Bug Fixes
+
+* **tools:** my_requests says when older requests are left out ([#43](https://github.com/dlepaux/seerr-mcp/issues/43)) ([cc9d0cb](https://github.com/dlepaux/seerr-mcp/commit/cc9d0cbf683e196ae21a4b0637fb05411de8a923))
+
 ## [1.5.0](https://github.com/dlepaux/seerr-mcp/compare/v1.4.11...v1.5.0) (2026-12-28)
 
 ### Features
