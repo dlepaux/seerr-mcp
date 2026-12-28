@@ -1,3 +1,9 @@
+## [1.5.0](https://github.com/dlepaux/seerr-mcp/compare/v1.4.11...v1.5.0) (2026-12-28)
+
+### Features
+
+* **metrics:** count what each tool call came to (HER-124) ([8a45b50](https://github.com/dlepaux/seerr-mcp/commit/8a45b50aeb046e9147d97dca7e11b201bcacf6a2))
+
 ## [1.4.11](https://github.com/dlepaux/seerr-mcp/compare/v1.4.10...v1.4.11) (2026-12-28)
 
 ### Bug Fixes
