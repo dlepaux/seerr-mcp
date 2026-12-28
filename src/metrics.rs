@@ -20,8 +20,8 @@ pub const TOOL_SECONDS: &str = "seerr_mcp_tool_duration_seconds";
 pub const TOOL_BYTES: &str = "seerr_mcp_tool_answer_bytes";
 
 /// Each tool and what a call to it can come to. No alert reads these: `failed` is counted again, by
-/// cause, in the counters below, which have the rules. `found_more` is an answer that says matches
-/// were left out, and `no_more` a search past the last one.
+/// cause, in the counters below, which have the rules. `found_more` and `listed_more` are answers
+/// that say matches or older requests were left out, and `no_more` a search past the last one.
 const TOOLS: [(&str, &[&str]); 3] = [
     (
         "search_media",
@@ -42,7 +42,7 @@ const TOOLS: [(&str, &[&str]); 3] = [
             "failed",
         ],
     ),
-    ("my_requests", &["listed", "none", "failed"]),
+    ("my_requests", &["listed", "listed_more", "none", "failed"]),
 ];
 
 /// Every counter and its kinds. The `_failures_total` four are faults worth an alert; the request and

@@ -1175,6 +1175,67 @@ async fn my_requests_with_none_says_so() {
     assert!(out.contains("No requests yet"), "{out}");
 }
 
+/// Alice with `n` requests, each a film titled "Film <id>", given as Seerr does: `take` at most.
+async fn seerr_with_requests(n: u32) -> (MockServer, Seerr) {
+    let page = move |r: &wiremock::Request| {
+        let asked = r.url.query_pairs().find(|(k, _)| k == "take");
+        let take: u32 = asked.expect("a take").1.parse().unwrap();
+        let rows: Vec<_> = (1..=n.min(take))
+            .map(|id| {
+                json!({"status": 2, "createdAt": "2026-10-12T10:00:00.000Z", "seasons": [],
+                       "media": {"tmdbId": id, "mediaType": "movie", "status": 5}})
+            })
+            .collect();
+        ResponseTemplate::new(200).set_body_json(json!({"results": rows}))
+    };
+    let mut mocks = vec![Mock::given(method("GET"))
+        .and(path("/api/v1/user/7/requests"))
+        .respond_with(page)];
+    for id in 1..=n {
+        mocks.push(get(
+            &format!("/api/v1/movie/{id}"),
+            json!({"title": format!("Film {id}")}),
+        ));
+    }
+    seerr_with(mocks).await
+}
+
+fn request_lines(n: u32) -> String {
+    (1..=n)
+        .map(|id| format!("- « Film {id} », 2026-10-12: ready on Jellyfin"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// Five requests shown bare read as all of them, so an older one was "never requested" (HER-134).
+#[tokio::test]
+async fn my_requests_says_when_older_ones_are_left_out() {
+    let (_server, seerr) = seerr_with_requests(6).await;
+    let out = told(
+        "my_requests",
+        tools::my_requests(&seerr, &Metrics::new(), &alice()).await,
+        "listed_more",
+    );
+    assert_eq!(
+        out,
+        request_lines(5)
+            + "\n\nFor you, not to repeat: these are only the 5 latest requests. They made older \
+               ones, left out here: tell them so, and never that a title missing here was not \
+               requested. search_media says where it stands now."
+    );
+}
+
+#[tokio::test]
+async fn my_requests_that_shows_every_request_adds_nothing() {
+    let (_server, seerr) = seerr_with_requests(5).await;
+    let out = told(
+        "my_requests",
+        tools::my_requests(&seerr, &Metrics::new(), &alice()).await,
+        "listed",
+    );
+    assert_eq!(out, request_lines(5));
+}
+
 #[tokio::test]
 async fn an_unknown_answer_from_seerr_counts_as_unexpected() {
     let (_server, seerr) = seerr_with(vec![
@@ -1184,6 +1245,11 @@ async fn an_unknown_answer_from_seerr_counts_as_unexpected() {
     let metrics = Metrics::new();
     let (out, _) = run(&seerr, &metrics, film(1), Answer::Accepted, false).await;
     refused("request_media", out, "failed");
+    refused(
+        "search_media",
+        tools::search_media(&seerr, &metrics, &alice(), "film", 0).await,
+        "failed",
+    );
     let (_server, seerr) = seerr_with(vec![get(
         "/api/v1/user/7/requests",
         json!({"results": "no"}),
@@ -1196,7 +1262,7 @@ async fn an_unknown_answer_from_seerr_counts_as_unexpected() {
     );
     assert_eq!(
         counter(&metrics, "seerr_mcp_seerr_failures_total", "unexpected"),
-        "2"
+        "3"
     );
 }
 
