@@ -173,3 +173,32 @@ jobs:
             429) echo "::warning::The hour's cap on runs is spent: the evals' next run scores this release" ;;
             *) echo "::error::Asking for the evals answered HTTP $code"; exit 1 ;;
           esac
+
+  # The host pulls the new image now instead of waiting for its nightly run, which stays the backstop.
+  roll:
+    needs: docker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Ask for the roll
+        env:
+          URL: ${{ secrets.WEBHOOK_DEPLOY_URL }}
+          KEY: ${{ secrets.WEBHOOK_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$URL" ] || { echo "::notice::No WEBHOOK_DEPLOY_URL here, so no roll is asked for"; exit 0; }
+          [[ "$KEY" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::WEBHOOK_DEPLOY_KEY is empty or malformed"; exit 1; }
+          # The key goes to curl on stdin, never in argv. Only a call that never arrived is made again.
+          for attempt in 1 2 3; do
+            rc=0
+            code=$(printf 'header = "Authorization: Bearer %s"\n' "$KEY" | curl -K - -s -o /dev/null -w '%{http_code}' \
+              --connect-timeout 10 --max-time 60 -X POST "$URL") || rc=$?
+            case "$rc" in 6|7|35) [ "$attempt" -eq 3 ] || sleep 20 ;; *) break ;; esac
+          done
+          [ "$rc" -eq 0 ] || { echo "::error::The roll could not be asked for (curl exit $rc)"; exit 1; }
+          case "$code" in
+            200|202) echo "The roll was asked for" ;;
+            429) echo "::warning::The hour's cap on calls is spent: the nightly run rolls this release" ;;
+            *) echo "::error::Asking for the roll answered HTTP $code"; exit 1 ;;
+          esac
