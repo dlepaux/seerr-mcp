@@ -1,9 +1,10 @@
 {
-  "confirm_movie": "Request \"{title}\"{with_year}, film?",
-  "confirm_tv_one": "Request \"{title}\"{with_year}, series, season {seasons}?",
-  "confirm_tv_other": "Request \"{title}\"{with_year}, series, seasons {seasons}?",
+  "confirm_movie": "Shall I request the film \"{title}\"{with_year}?",
+  "confirm_tv_one": "Shall I request season {seasons} of the series \"{title}\"{with_year}?",
+  "confirm_tv_other": "Shall I request seasons {seasons} of the series \"{title}\"{with_year}?",
+  "and": " and ",
   "with_year": " ({year})",
-  "not_requested": "Not requested. Tell me if you change your mind.",
-  "no_answer": "Nothing was confirmed, so nothing was requested. Ask me again when you want it.",
+  "not_requested": "OK, not requested. Tell me if you change your mind.",
+  "no_answer": "I didn't get an answer, so I haven't requested anything. Ask me again whenever you like.",
   "ready": "🎬 \"{title}\" is ready on Jellyfin."
 }

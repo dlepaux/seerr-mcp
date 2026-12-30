@@ -149,6 +149,16 @@ fn list(seasons: &[u32]) -> String {
         .join(", ")
 }
 
+/// "3", "2 and 3" or "1, 2 and 3", for a sentence the person reads.
+fn list_in_words(lang: Language, seasons: &[u32]) -> String {
+    match seasons {
+        [first @ .., last] if !first.is_empty() => {
+            format!("{}{}{last}", list(first), lang.text("and"))
+        }
+        _ => list(seasons),
+    }
+}
+
 /// ", season 3" / ", seasons 2, 3", for the model's English text.
 fn seasons_phrase(seasons: &[u32], one: &str, many: &str) -> String {
     match seasons {
@@ -396,7 +406,7 @@ fn confirmation(d: &Details, media_type: MediaType, seasons: &[u32], lang: Langu
         &[
             ("title", &title),
             ("with_year", &with_year),
-            ("seasons", &list(seasons)),
+            ("seasons", &list_in_words(lang, seasons)),
         ],
     )
 }

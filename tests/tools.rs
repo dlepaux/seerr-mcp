@@ -14,9 +14,9 @@ use serde_json::{json, Value};
 use wiremock::matchers::{body_json, header, method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const DECLINED: &str = "Pas demandé. Redis-moi si tu changes d'avis.";
+const DECLINED: &str = "D'accord, je ne demande rien. Dis-moi si tu changes d'avis.";
 const UNANSWERED: &str =
-    "Rien n'a été confirmé, donc rien n'est demandé. Redemande-moi quand tu veux.";
+    "Je n'ai pas eu de réponse, donc je n'ai rien demandé. Redemande-moi quand tu veux.";
 
 fn alice() -> Identity {
     Identity {
@@ -238,7 +238,7 @@ async fn an_accepted_film_is_filed_as_the_user() {
     let (out, asked) = run(&seerr, &metrics, film(1022789), Answer::Accepted, false).await;
     assert_eq!(
         asked,
-        vec!["Demander « Paddington au Pérou » (2024), film ?"]
+        vec!["Je demande le film « Paddington au Pérou » (2024) ?"]
     );
     assert!(told("request_media", out, "requested").contains("Paddington au Pérou"));
     assert_eq!(posts(&server).await, 1);
@@ -265,7 +265,10 @@ async fn the_confirmation_names_the_series_and_season() {
         false,
     )
     .await;
-    assert_eq!(asked, vec!["Demander « Bluey » (2018), série, saison 3 ?"]);
+    assert_eq!(
+        asked,
+        vec!["Je demande la saison 3 de la série « Bluey » (2018) ?"]
+    );
     told("request_media", out, "requested");
     drop(server);
 }
@@ -294,7 +297,7 @@ async fn all_expands_to_the_seasons_not_yet_covered() {
     )
     .await;
     assert!(
-        asked[0].starts_with("Demander « Bluey » (2018), série, saisons 2, 3 ?"),
+        asked[0].starts_with("Je demande les saisons 2 et 3 de la série « Bluey » (2018) ?"),
         "{}",
         asked[0]
     );
@@ -416,12 +419,12 @@ async fn an_english_writer_on_a_french_profile_is_asked_in_english() {
         .await;
         assert_eq!(
             asked,
-            vec!["Request \"Paddington in Peru\" (2024), film?"],
+            vec!["Shall I request the film \"Paddington in Peru\" (2024)?"],
             "{code:?}"
         );
         assert_eq!(
             told("request_media", out, "declined"),
-            "Not requested. Tell me if you change your mind."
+            "OK, not requested. Tell me if you change your mind."
         );
         assert_eq!(posts(&server).await, 0);
         assert_eq!(
@@ -444,7 +447,7 @@ async fn without_a_language_the_profile_s_is_used_and_not_counted() {
         let (out, asked) = run(&seerr, &metrics, film_in(code), Answer::Declined, false).await;
         assert_eq!(
             asked,
-            vec!["Demander « Paddington au Pérou » (2024), film ?"],
+            vec!["Je demande le film « Paddington au Pérou » (2024) ?"],
             "{code:?}"
         );
         assert_eq!(told("request_media", out, "declined"), DECLINED);
@@ -475,7 +478,7 @@ async fn a_language_without_a_locale_falls_back_to_the_profile_s_and_is_counted(
         .await;
         assert_eq!(
             asked,
-            vec!["Demander « Paddington au Pérou » (2024), film ?"],
+            vec!["Je demande le film « Paddington au Pérou » (2024) ?"],
             "{code:?}"
         );
         assert_eq!(told("request_media", out, "declined"), DECLINED);
@@ -1279,10 +1282,13 @@ async fn an_english_speaker_is_asked_in_english_only() {
         false,
     )
     .await;
-    assert_eq!(asked, vec!["Request \"Bluey\" (2018), series, season 3?"]);
+    assert_eq!(
+        asked,
+        vec!["Shall I request season 3 of the series \"Bluey\" (2018)?"]
+    );
     assert_eq!(
         told("request_media", out, "declined"),
-        "Not requested. Tell me if you change your mind."
+        "OK, not requested. Tell me if you change your mind."
     );
     drop(server);
 }
@@ -1300,7 +1306,10 @@ async fn an_english_speaker_is_asked_about_a_film_in_english() {
         false,
     )
     .await;
-    assert_eq!(asked, vec!["Request \"Paddington au Pérou\" (2024), film?"]);
+    assert_eq!(
+        asked,
+        vec!["Shall I request the film \"Paddington au Pérou\" (2024)?"]
+    );
     drop(server);
 }
 
@@ -1311,14 +1320,14 @@ async fn an_english_speaker_is_asked_about_several_seasons_in_english() {
         &bob(),
         &seerr,
         &Metrics::new(),
-        series(Seasons::List(vec![2, 3])),
+        series(Seasons::List(vec![1, 2, 3])),
         Answer::Declined,
         false,
     )
     .await;
     assert_eq!(
         asked,
-        vec!["Request \"Bluey\" (2018), series, seasons 2, 3?"]
+        vec!["Shall I request seasons 1, 2 and 3 of the series \"Bluey\" (2018)?"]
     );
     drop(server);
 }
