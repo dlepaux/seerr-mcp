@@ -162,6 +162,7 @@ person.
      `Language::plural` in `src/locale.rs`.
    - `with_year` is an optional clause: it fills `{with_year}` when a title has a year, and is empty
      otherwise. Place `{with_year}` wherever your language puts it.
+   - `and` joins the last two seasons of a list, with its spaces.
 3. Add one line for the file to `LOCALES` in `src/locale.rs`.
 4. Run `cargo test`. The completeness test lists every missing or extra key, changed placeholder and
    empty value.

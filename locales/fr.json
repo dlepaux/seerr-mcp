@@ -1,9 +1,10 @@
 {
-  "confirm_movie": "Demander « {title} »{with_year}, film ?",
-  "confirm_tv_one": "Demander « {title} »{with_year}, série, saison {seasons} ?",
-  "confirm_tv_other": "Demander « {title} »{with_year}, série, saisons {seasons} ?",
+  "confirm_movie": "Je demande le film « {title} »{with_year} ?",
+  "confirm_tv_one": "Je demande la saison {seasons} de la série « {title} »{with_year} ?",
+  "confirm_tv_other": "Je demande les saisons {seasons} de la série « {title} »{with_year} ?",
+  "and": " et ",
   "with_year": " ({year})",
-  "not_requested": "Pas demandé. Redis-moi si tu changes d'avis.",
-  "no_answer": "Rien n'a été confirmé, donc rien n'est demandé. Redemande-moi quand tu veux.",
+  "not_requested": "D'accord, je ne demande rien. Dis-moi si tu changes d'avis.",
+  "no_answer": "Je n'ai pas eu de réponse, donc je n'ai rien demandé. Redemande-moi quand tu veux.",
   "ready": "🎬 « {title} » est prêt sur Jellyfin."
 }

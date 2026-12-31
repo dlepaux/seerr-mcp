@@ -312,7 +312,11 @@ async fn end_to_end_a_decline_files_nothing() {
         json!({"tmdb_id": 1022789, "type": "movie"}),
     )
     .await;
-    assert!(text(&result).contains("Pas demandé"), "{}", text(&result));
+    assert!(
+        text(&result).contains("je ne demande rien"),
+        "{}",
+        text(&result)
+    );
     let posts = seerr.received_requests().await.unwrap();
     assert!(posts.iter().all(|r| r.method.as_str() != "POST"));
 }
@@ -435,11 +439,11 @@ async fn a_confirmation_nobody_answers_ends_the_call_with_a_clear_reply() {
     let minute = Duration::from_secs(60);
     let (reply, metrics) = unanswered(Duration::from_millis(600), minute, minute / 6).await;
     let reply = reply.expect("a reply");
-    assert!(reply.contains("Rien n'a été confirmé"), "{reply}");
+    assert!(reply.contains("Je n'ai pas eu de réponse"), "{reply}");
     for line in [
         "seerr_mcp_tool_calls_total{outcome=\"unanswered\",tool=\"request_media\"} 1",
         "seerr_mcp_tool_duration_seconds_bucket{tool=\"request_media\",le=\"0.5\"} 1",
-        "seerr_mcp_tool_answer_bytes_sum{tool=\"request_media\"} 80",
+        "seerr_mcp_tool_answer_bytes_sum{tool=\"request_media\"} 84",
         "seerr_mcp_tool_duration_seconds_count{tool=\"my_requests\"} 0",
     ] {
         assert!(metrics.lines().any(|l| l == line), "{line}\n{metrics}");
@@ -465,5 +469,5 @@ async fn a_cancelled_prompt_is_not_told_as_a_refusal() {
     };
     let args = json!({"tmdb_id": 1022789, "type": "movie"});
     let reply = text(&call(&base, ALICE_TOKEN, chat, "request_media", args).await);
-    assert!(reply.contains("Rien n'a été confirmé"), "{reply}");
+    assert!(reply.contains("Je n'ai pas eu de réponse"), "{reply}");
 }
