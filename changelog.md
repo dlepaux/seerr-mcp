@@ -1,3 +1,9 @@
+## [1.6.0](https://github.com/dlepaux/seerr-mcp/compare/v1.5.1...v1.6.0) (2026-12-31)
+
+### Features
+
+* **messages:** ask for a request in a full sentence ([#44](https://github.com/dlepaux/seerr-mcp/issues/44)) ([7706460](https://github.com/dlepaux/seerr-mcp/commit/7706460d27219757edb10bb75d9d8d6391456de2))
+
 ## [1.5.1](https://github.com/dlepaux/seerr-mcp/compare/v1.5.0...v1.5.1) (2026-12-28)
 
 ### Bug Fixes
